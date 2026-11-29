@@ -91,7 +91,7 @@ struct LatestData {
    float ashp_power = 0;
    float ashp_energy_today = 0;
    float tado_current_temperature[ROOM_COUNT] = {0};
-   float tado_valve[ROOM_COUNT] = {0};   // 100 while the radiator valve is heating, else 0
+   float tado_valve[ROOM_COUNT] = {0};   // radiator heating level as a percentage: tado heating_level 0..3 -> 0, 33, 67, 100
    float midea_current = 0;
    float midea_voltage = 0;
    float midea_power_mode = 0;
@@ -136,10 +136,10 @@ static Series ashp_power_hist;     // heat pump electrical power, kW
 // stored (temperature in tenths of a degree, 20 bytes per sample, about 2.9 KB in all).
 struct TadoSample {
    int16_t  temp[ROOM_COUNT];     // 0.1 C, TADO_NO_DATA if the room has not reported yet
-   uint16_t heating;              // bit r set: room r was heating
+   uint32_t heating;              // heating level of room r (0..3) in bits 2r+1..2r
 };
 #define TADO_NO_DATA INT16_MIN
-static_assert(ROOM_COUNT <= 16, "TadoSample::heating holds 16 rooms");
+static_assert(ROOM_COUNT <= 16, "TadoSample::heating holds 16 rooms at 2 bits each");
 static TadoSample tado_hist[TADO_HIST_SAMPLES];
 static int        tado_hist_count = 0;               // valid samples, newest last
 static bool       tado_temp_seen[ROOM_COUNT];        // a temperature has arrived for this room
@@ -868,13 +868,14 @@ static void updateTadoHistory(uint32_t now) {
    s.heating = 0;
    for (int r = 0; r < ROOM_COUNT; r++) {
       s.temp[r] = tado_temp_seen[r] ? (int16_t)lroundf(latest_data.tado_current_temperature[r] * 10.0f) : TADO_NO_DATA;
-      if (latest_data.tado_valve[r] > 50.0f) s.heating |= (uint16_t)(1u << r);
+      const uint32_t level = (uint32_t)constrain((int)lroundf(latest_data.tado_valve[r] * 3.0f / 100.0f), 0, 3);
+      s.heating |= level << (2 * r);
    }
 }
 
 // Tado history: room temperatures on a fixed 10-30 C scale over the last 12 hours (newest at the
-// right), with one thin strip per room underneath showing when its radiator was heating (bright)
-// or off (dim dot). The legend (room labels in each room's colour) runs along the top; strips are
+// right), with one thin strip per room underneath showing its radiator heating level: off = dim dot,
+// level 1, 2, 3 = bar 1, 2, 4 px high. The legend (room labels in each room's colour) runs along the top; strips are
 // in the same order as the legend, left to right = top to bottom.
 static void TadoGraph() {
    static const uint16_t colours[9] = {TFT_RED, TFT_GREEN, TFT_CYAN, TFT_YELLOW, TFT_MAGENTA,
@@ -925,8 +926,10 @@ static void TadoGraph() {
          if (px >= 0) tft.drawLine(px, py, x, y, col);
          else         tft.drawPixel(x, y, col);
          const int x_from = i > 0 ? slotX(first_slot + i - 1) + 1 : x;       // bar covers the interval ending at this sample
-         if (s.heating & (1u << r)) tft.fillRect(x_from, sy, x - x_from + 1, STRIP_H - 1, col);
-         else                       tft.drawPixel(x, sy + (STRIP_H - 1) / 2, TFT_DARKGREY);
+         static const uint8_t level_h[4] = {0, 1, 2, 4};                       // bar height per heating level
+         const int level = (s.heating >> (2 * r)) & 3;
+         if (level) tft.fillRect(x_from, sy + (STRIP_H - 1) - level_h[level], x - x_from + 1, level_h[level], col);
+         else       tft.drawPixel(x, sy + (STRIP_H - 1) / 2, TFT_DARKGREY);
          px = x; py = y;
       }
    }
@@ -1309,10 +1312,10 @@ static const Binding BINDINGS[] = {
 };
 static const int BINDING_COUNT = sizeof(BINDINGS) / sizeof(BINDINGS[0]);
 
-// Tado topics: tado/<device>/current_temperature (e.g. 19.6) and tado/<device>/heating_state
-// (off | heating | cooling). The device is looked up in ROOMS; devices not listed are ignored.
+// Tado topics: tado/<device>/current_temperature (e.g. 19.6) and tado/<device>/heating_level
+// (0, 1, 2 or 3). The device is looked up in ROOMS; devices not listed are ignored.
 static const char TADO_TEMP_FILTER[]  = "tado/+/current_temperature";
-static const char TADO_STATE_FILTER[] = "tado/+/heating_state";
+static const char TADO_STATE_FILTER[] = "tado/+/heating_level";
 
 static bool handleRoomTopic(const char* topic, const char* text, float value) {
    if (strncmp(topic, "tado/", 5) != 0) return false;
@@ -1322,15 +1325,15 @@ static bool handleRoomTopic(const char* topic, const char* text, float value) {
    const size_t dlen  = (size_t)(slash - device);
    const char*  field = slash + 1;
    const bool is_temp  = strcmp(field, "current_temperature") == 0;
-   const bool is_state = strcmp(field, "heating_state") == 0;
+   const bool is_state = strcmp(field, "heating_level") == 0;
    if (!is_temp && !is_state) return false;
-   if (is_temp && !(isdigit((unsigned char)text[0]) || text[0] == '-')) return false;   // e.g. "unavailable"
+   if (!(isdigit((unsigned char)text[0]) || text[0] == '-')) return false;   // e.g. "unavailable"
 
    for (int r = 0; r < ROOM_COUNT; r++) {
       const char* name = ROOMS[r].device;
       if (!name || strlen(name) != dlen || strncmp(name, device, dlen) != 0) continue;
       if (is_temp) { latest_data.tado_current_temperature[r] = value; tado_temp_seen[r] = true; }
-      else         latest_data.tado_valve[r] = strcmp(text, "heating") == 0 ? 100.0f : 0.0f;
+      else         latest_data.tado_valve[r] = constrain((int)value, 0, 3) * 100.0f / 3.0f;
       return true;
    }
    return false;

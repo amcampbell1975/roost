@@ -172,12 +172,30 @@ def build_map(accessories):
     return mapping, names
 
 
+def estimate_heating_level(heating_state, target, current, gap_low, gap_high):
+    """Estimate the Tado app's Off/1/2/3 valve level from local HomeKit data.
+
+    HomeKit only says whether the valve is heating (1) or not; the real level
+    comes from Tado's cloud. So approximate it from how far the room is below
+    its target temperature: the bigger the gap, the harder the valve works.
+    """
+    if heating_state != 1 or target is None or current is None:
+        return 0
+    gap = target - current
+    if gap < gap_low:
+        return 1
+    if gap < gap_high:
+        return 2
+    return 3
+
+
 def ha_discovery(client, prefix, ha_prefix, device, field):
     unit = {
         "current_temperature": ("temperature", "°C"),
         "target_temperature": ("temperature", "°C"),
         "humidity": ("humidity", "%"),
         "battery_level": ("battery", "%"),
+        "heating_level": (None, None),  # 0-3 estimate, no device class / unit
     }.get(field)
     if not unit:
         return
@@ -186,10 +204,12 @@ def ha_discovery(client, prefix, ha_prefix, device, field):
         "name": f"{device} {field.replace('_', ' ')}",
         "unique_id": f"tado_local_{dev}_{field}",
         "state_topic": f"{prefix}/{dev}/{field}",
-        "device_class": unit[0],
-        "unit_of_measurement": unit[1],
         "device": {"identifiers": [f"tado_local_{dev}"], "name": device, "manufacturer": "tado°"},
     }
+    if unit[0]:
+        cfg["device_class"] = unit[0]
+    if unit[1]:
+        cfg["unit_of_measurement"] = unit[1]
     client.publish(f"{ha_prefix}/sensor/tado_local_{dev}/{field}/config",
                    json.dumps(cfg), retain=True)
 
@@ -240,11 +260,13 @@ async def cmd_run(args):
                 last_refresh = loop.time()
 
             values = await pairing.get_characteristics(list(mapping.keys()))
+            raw = {}  # device -> {field: raw value}, used for heating_level
             for key, data in values.items():
                 device, field = mapping[key]
                 val = data.get("value")
                 if val is None:
                     continue
+                raw.setdefault(device, {})[field] = val
                 if field == "heating_state":
                     val = HEATING_STATE.get(val, val)
                 elif field == "target_mode":
@@ -254,6 +276,17 @@ async def cmd_run(args):
                 if args.ha_discovery and (device, field) not in discovered:
                     ha_discovery(client, args.prefix, args.ha_prefix, device, field)
                     discovered.add((device, field))
+            # Extra topic: estimated 0-3 heating level per valve (existing topics unchanged)
+            for device, r in raw.items():
+                if "heating_state" not in r:
+                    continue
+                level = estimate_heating_level(r["heating_state"], r.get("target_temperature"),
+                                               r.get("current_temperature"),
+                                               args.gap_low, args.gap_high)
+                client.publish(f"{args.prefix}/{slug(device)}/heating_level", str(level), retain=True)
+                if args.ha_discovery and (device, "heating_level") not in discovered:
+                    ha_discovery(client, args.prefix, args.ha_prefix, device, "heating_level")
+                    discovered.add((device, "heating_level"))
             log.debug("Published %d values", len(values))
         except Exception as e:  # LAN glitch, bridge reboot, etc. - just retry
             log.warning("Poll failed (%s); retrying", e)
@@ -306,6 +339,10 @@ def main():
     p.add_argument("--interval", type=int, default=30, help="poll seconds")
     p.add_argument("--ha-discovery", action="store_true", help="publish Home Assistant MQTT discovery")
     p.add_argument("--ha-prefix", default="homeassistant")
+    p.add_argument("--gap-low", type=float, default=0.5,
+                   help="heating_level 1 if target-current is below this many degrees (default 0.5)")
+    p.add_argument("--gap-high", type=float, default=1.5,
+                   help="heating_level 2 if below this, otherwise 3 (default 1.5)")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
