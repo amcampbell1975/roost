@@ -104,6 +104,27 @@ struct LatestData {
 };
 static LatestData latest_data;
 
+// Data sources that can go quiet. One topic per source is its "heartbeat": when it has not been
+// heard for the source's timeout the widget shows a red "?". SRC_NONE rows do not count.
+enum Source { SRC_NONE = -1, SRC_GRID, SRC_SOLAR, SRC_BATTERY, SRC_ASHP, SRC_IMMERSION, SRC_TANK, SRC_COUNT };
+struct SourceInfo { const char* name; uint32_t timeout_ms; };
+static const SourceInfo SOURCES[SRC_COUNT] = {
+   {"grid",      STALE_GRID_MS},      {"solar",  STALE_SOLAR_MS}, {"battery", STALE_BATTERY_MS},
+   {"heat pump", STALE_ASHP_MS},      {"immersion", STALE_IMMERSION_MS}, {"hot water tank", STALE_TANK_MS},
+};
+static uint32_t source_last_ms[SRC_COUNT];      // millis() of the last message
+static bool     source_seen[SRC_COUNT];         // at least one message since boot
+static bool     source_stale[SRC_COUNT];        // silent for longer than the timeout
+static uint32_t tado_last_ms[ROOM_COUNT];       // same, per Tado room (temperature topic)
+static bool     tado_stale[ROOM_COUNT];
+
+// Red "?" drawn last on a widget sprite; the black box behind it keeps it readable.
+static void drawStaleMark(TFT_eSprite& spr, int x, int y) {
+   spr.setTextColor(TFT_RED, TFT_BLACK);
+   spr.drawString("?", x, y, 4);
+   spr.setTextColor(TFT_WHITE, TFT_BLACK);       // sprites' default, which later drawing relies on
+}
+
 // Rolling history, one sample per horizontal pixel (oldest first).
 struct TankHistory {
    float top[HISTORY_LEN];
@@ -267,6 +288,12 @@ static void TadoDraw() {
       const int x = i <= 4 ? (30 * i) + 2 : ((i - 5) * 30) + 15;
       const int y = i <= 4 ? 2 : 30 + 2;
 
+      if (tado_stale[i]) {                       // no recent temperature from this room
+         sprite_tado.fillRect(x, y, 28, 28, TFT_BLACK);
+         sprite_tado.drawRect(x, y, 28, 28, TFT_RED);
+         drawStaleMark(sprite_tado, x + 7, y + 1);
+         continue;
+      }
       sprite_tado.fillRect(x, y, 28, 28, colour_bar[colour_index]);
       if (i != KITCHEN_INDEX) {
          const int width = mapClip(latest_data.tado_valve[i], 0, 100, 0, 27);
@@ -308,6 +335,7 @@ static void Ashp_Draw(float ashp_power, float ashp_energy_today) {
       //snprintf(buf, sizeof buf, "%.1f C", latest_data.midea_target_temperature);
       //sprite_ashp.drawString(buf, 0, 29 + 16+ 17 , 2);
    }
+   if (source_stale[SRC_ASHP]) drawStaleMark(sprite_ashp, 56, 0);
    sprite_ashp.pushSprite(ASHP_X, ASHP_Y, TFT_TRANSPARENT);
 }
 
@@ -356,6 +384,7 @@ static void ImmersionDraw(void){
       snprintf(buf, sizeof buf, "%.2f KWh", latest_data.hotwater_kwh);
       sprite_immersion.drawString(buf, 0, 25 + 13, 2);
    }
+   if (source_stale[SRC_IMMERSION]) drawStaleMark(sprite_immersion, 52, 0);
    sprite_immersion.pushSprite(IMMERSION_X, IMMERSION_Y, TFT_TRANSPARENT);
 }
 
@@ -382,6 +411,7 @@ static void Battery_Draw(float battery_power, float battery_energy) {
       sprite_battery.fillRect(13, 25, width,      14, colour_bar[colour_index]);
    }
 
+   if (source_stale[SRC_BATTERY]) drawStaleMark(sprite_battery, 54, 14);
    sprite_battery.pushSprite(BATTERY_X, BATTERY_Y, TFT_TRANSPARENT);
 }
 
@@ -438,6 +468,7 @@ static void HotWater() {
    // if (latest_data.plug_heater == 1)
    //    sprite_tank.pushImage(15, 70, icon_plug_width, icon_plug_height, icon_plug_img);
 
+   if (source_stale[SRC_TANK]) drawStaleMark(sprite_tank, 23, 97);
    sprite_tank.pushSprite(TANK_X, TANK_Y, TFT_TRANSPARENT);
 }
 
@@ -631,6 +662,8 @@ static void drawHouseOverview() {
    
 
 
+   if (source_stale[SRC_GRID])  drawStaleMark(sprite_power, 70, 0);
+   if (source_stale[SRC_SOLAR]) drawStaleMark(sprite_power, 70, SOLAR_Y + 28);
    sprite_power.pushSprite(POWER_X, POWER_Y, TFT_TRANSPARENT);
    return;
    
@@ -1285,30 +1318,31 @@ struct Binding {
    float       scale;
    HistoryFn   history;    // optional
    HandlerFn   handler;    // optional
+   int8_t      source;     // Source whose "last heard" time this topic updates, or SRC_NONE
 };
 
 static const Binding BINDINGS[] = {
-   {"roost/power",                  &latest_data.power,                   1,  pushPower,       NULL},
-   {"roost/plug1_on",               NULL,                                 1,  NULL,            onPlug1},
-   {"roost/hot_water_tank_top",     &latest_data.hot_water_tank_top,      1,  pushTankTop,     NULL},
-   {"roost/hot_water_tank_upper",   &latest_data.hot_water_tank_upper,    1,  pushTankUpper,   NULL},
-   {"roost/hot_water_tank_lower",   &latest_data.hot_water_tank_lower,    1,  pushTankLower,   NULL},
-   {"roost/hot_water_tank_bottom",  &latest_data.hot_water_tank_bottom,   1,  pushTankBottom,  NULL},
-   {"roost/immersion_time",         &latest_data.hotwater_minutes,        60, NULL,            NULL},   // hours -> minutes
-   {"roost/immersion_energy_today", &latest_data.hotwater_kwh,            1,  NULL,            NULL},
-   {"roost/immersion_power",        NULL,                                 1,  NULL,            onImmersionPower},
-   {"anker/battery/curr/battery_power",&latest_data.anker_power,          1,  pushAnkerPower,  NULL},
-   {"anker/battery/curr/battery_soc",  &latest_data.anker_energy,         1,  pushAnkerSoc,    NULL},
-   {"roost/energy",                 &latest_data.energy,                  1,  NULL,            NULL},
-   {"roost/ashp_power",             &latest_data.ashp_power,              1,  NULL,            NULL},
-   {"roost/ashp_energy_today",      &latest_data.ashp_energy_today,       1,  NULL,            NULL},
-   {"midea/current",                &latest_data.midea_current,           1,  pushAshp,        NULL},
-   {"midea/voltage",                &latest_data.midea_voltage,           1,  NULL,            NULL},
-   {"midea/power_mode",             &latest_data.midea_power_mode,        1,  NULL,            NULL},
-   {"midea/fan_speed",              &latest_data.midea_fan_speed,         1,  NULL,            NULL},
-   {"midea/target_temperature",     &latest_data.midea_target_temperature,1,  NULL,            NULL},
-   {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge},
-   {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor},
+   {"roost/power",                  &latest_data.power,                   1,  pushPower,       NULL, SRC_GRID},
+   {"roost/plug1_on",               NULL,                                 1,  NULL,            onPlug1, SRC_NONE},
+   {"roost/hot_water_tank_top",     &latest_data.hot_water_tank_top,      1,  pushTankTop,     NULL, SRC_TANK},
+   {"roost/hot_water_tank_upper",   &latest_data.hot_water_tank_upper,    1,  pushTankUpper,   NULL, SRC_NONE},
+   {"roost/hot_water_tank_lower",   &latest_data.hot_water_tank_lower,    1,  pushTankLower,   NULL, SRC_NONE},
+   {"roost/hot_water_tank_bottom",  &latest_data.hot_water_tank_bottom,   1,  pushTankBottom,  NULL, SRC_NONE},
+   {"roost/immersion_time",         &latest_data.hotwater_minutes,        60, NULL,            NULL, SRC_NONE},   // hours -> minutes
+   {"roost/immersion_energy_today", &latest_data.hotwater_kwh,            1,  NULL,            NULL, SRC_NONE},
+   {"roost/immersion_power",        NULL,                                 1,  NULL,            onImmersionPower, SRC_IMMERSION},
+   {"anker/battery/curr/battery_power",&latest_data.anker_power,          1,  pushAnkerPower,  NULL, SRC_BATTERY},
+   {"anker/battery/curr/battery_soc",  &latest_data.anker_energy,         1,  pushAnkerSoc,    NULL, SRC_NONE},
+   {"roost/energy",                 &latest_data.energy,                  1,  NULL,            NULL, SRC_NONE},
+   {"roost/ashp_power",             &latest_data.ashp_power,              1,  NULL,            NULL, SRC_NONE},
+   {"roost/ashp_energy_today",      &latest_data.ashp_energy_today,       1,  NULL,            NULL, SRC_NONE},
+   {"midea/current",                &latest_data.midea_current,           1,  pushAshp,        NULL, SRC_ASHP},
+   {"midea/voltage",                &latest_data.midea_voltage,           1,  NULL,            NULL, SRC_NONE},
+   {"midea/power_mode",             &latest_data.midea_power_mode,        1,  NULL,            NULL, SRC_NONE},
+   {"midea/fan_speed",              &latest_data.midea_fan_speed,         1,  NULL,            NULL, SRC_NONE},
+   {"midea/target_temperature",     &latest_data.midea_target_temperature,1,  NULL,            NULL, SRC_NONE},
+   {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge, SRC_SOLAR},
+   {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},
 };
 static const int BINDING_COUNT = sizeof(BINDINGS) / sizeof(BINDINGS[0]);
 
@@ -1332,7 +1366,12 @@ static bool handleRoomTopic(const char* topic, const char* text, float value) {
    for (int r = 0; r < ROOM_COUNT; r++) {
       const char* name = ROOMS[r].device;
       if (!name || strlen(name) != dlen || strncmp(name, device, dlen) != 0) continue;
-      if (is_temp) { latest_data.tado_current_temperature[r] = value; tado_temp_seen[r] = true; }
+      if (is_temp) {
+         latest_data.tado_current_temperature[r] = value;
+         tado_temp_seen[r] = true;
+         tado_last_ms[r]   = millis();
+         tado_stale[r]     = false;
+      }
       else         latest_data.tado_valve[r] = constrain((int)value, 0, 3) * 100.0f / 3.0f;
       return true;
    }
@@ -1353,6 +1392,11 @@ static void onMessage(char* topic, byte* payload, unsigned int length) {
       const Binding& b = BINDINGS[i];
       if (strcmp(topic, b.topic) != 0) continue;
       known = true;
+      if (b.source != SRC_NONE) {
+         source_last_ms[b.source] = millis();
+         source_seen[b.source]    = true;
+         source_stale[b.source]   = false;
+      }
       if (b.handler) {
          b.handler(payload, length, value);
       } else if (b.target) {
@@ -1363,6 +1407,31 @@ static void onMessage(char* topic, byte* payload, unsigned int length) {
    if (known) {
       have_data  = true;
       data_dirty = true;   // redrawn from loop(), never from inside the callback
+   }
+}
+
+// Called from loop(): marks sources (and Tado rooms) that have been silent too long and asks for a
+// redraw when one changes state, because a silent source produces no message to trigger it.
+// A source never heard since boot counts as silent once the timeout has passed.
+static void updateStaleness(uint32_t now) {
+   static uint32_t last_check = 0;
+   if ((now - last_check) < STALE_CHECK_MS) return;
+   last_check = now;
+
+   for (int s = 0; s < SRC_COUNT; s++) {
+      const bool stale = (now - (source_seen[s] ? source_last_ms[s] : 0)) > SOURCES[s].timeout_ms;
+      if (stale == source_stale[s]) continue;
+      source_stale[s] = stale;
+      data_dirty = true;
+      Serial.printf("%s: %s\n", SOURCES[s].name, stale ? "NO DATA (check sensor)" : "data is back");
+   }
+   for (int r = 0; r < ROOM_COUNT; r++) {
+      if (!ROOMS[r].device) continue;
+      const bool stale = (now - (tado_temp_seen[r] ? tado_last_ms[r] : 0)) > STALE_TADO_MS;
+      if (stale == tado_stale[r]) continue;
+      tado_stale[r] = stale;
+      data_dirty = true;
+      Serial.printf("tado %s: %s\n", ROOMS[r].label, stale ? "NO DATA (check sensor)" : "data is back");
    }
 }
 
@@ -1567,6 +1636,7 @@ void loop() {
    updateAshpEnergy(now);
    updateSolarEnergy(now);
    updateTadoHistory(now);
+   updateStaleness(now);
    maintainConnections(now);
    client.loop();
 #if OTA_ENABLED
