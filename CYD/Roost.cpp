@@ -906,7 +906,7 @@ static void updateTadoHistory(uint32_t now) {
    }
 }
 
-// Tado history: room temperatures on a fixed 10-30 C scale over the last 12 hours (newest at the
+// Tado history: room temperatures on an auto-ranged scale (multiples of 5 C) over the last 12 hours (newest at the
 // right), with one thin strip per room underneath showing its radiator heating level: off = dim dot,
 // level 1, 2, 3 = bar 1, 2, 4 px high. The legend (room labels in each room's colour) runs along the top; strips are
 // in the same order as the legend, left to right = top to bottom.
@@ -923,9 +923,28 @@ static void TadoGraph() {
    const int N        = TADO_HIST_SAMPLES;
    char label[8];
 
+   // Auto range: from the lowest to the highest stored temperature, widened to multiples of
+   // TADO_GRAPH_STEP_C (e.g. data 16.4..21.7 C -> scale 15..25 C). At least one step high.
+   const float STEP = TADO_GRAPH_STEP_C;
+   float t_min = 1e9f, t_max = -1e9f;
+   for (int i = 0; i < tado_hist_count; i++) {
+      for (int r = 0; r < ROOM_COUNT; r++) {
+         if (!ROOMS[r].device || tado_hist[i].temp[r] == TADO_NO_DATA) continue;
+         const float t = tado_hist[i].temp[r] / 10.0f;
+         if (t < t_min) t_min = t;
+         if (t > t_max) t_max = t;
+      }
+   }
+   int scale_lo = TADO_GRAPH_MIN_C, scale_hi = TADO_GRAPH_MAX_C;
+   if (t_min <= t_max) {
+      scale_lo = (int)(floorf(t_min / STEP) * STEP);
+      scale_hi = (int)(ceilf(t_max / STEP) * STEP);
+      if (scale_hi <= scale_lo) scale_hi = scale_lo + TADO_GRAPH_STEP_C;
+   }
+
    // x position of sample slot k (0 = oldest slot, N-1 = newest, at the right-hand edge)
    auto slotX = [&](int k) { return GX + (k * (GW - 1)) / (N - 1); };
-   auto tempY = [&](float c) { return PLOT_Y + mapClip(c, TADO_GRAPH_MIN_C, TADO_GRAPH_MAX_C, PLOT_H, 0); };
+   auto tempY = [&](float c) { return PLOT_Y + mapClip(c, (float)scale_lo, (float)scale_hi, PLOT_H, 0); };
    auto hoursX = [&](int h) { return GX + GW - 1 - (int)(h * (GW - 1) / 12.0f); };   // x of "h hours ago"
 
    // Legend, left to right
@@ -939,8 +958,8 @@ static void TadoGraph() {
    }
 
    // Grid: horizontal every 5 C, vertical every hour (brighter every 3 hours)
-   for (int c = 10; c <= 30; c += 5)
-      tft.drawFastHLine(GX, tempY((float)c), GW, c == 10 ? TFT_WHITE : TFT_DARKGREY);
+   for (int c = scale_lo; c <= scale_hi; c += TADO_GRAPH_STEP_C)
+      tft.drawFastHLine(GX, tempY((float)c), GW, c == scale_lo ? TFT_WHITE : TFT_DARKGREY);
    for (int h = 0; h <= 12; h++)
       vline(hoursX(h), PLOT_Y, PLOT_H + 1, h % 3 == 0 ? TFT_DARKGREY : 0x2104);   // 0x2104: very dark grey
 
@@ -969,10 +988,10 @@ static void TadoGraph() {
 
    // Axis labels last so they stay readable
    tft.setTextColor(TFT_WHITE, TFT_BLACK, false);
-   for (int c = 10; c <= 30; c += 5) {
+   for (int c = scale_lo; c <= scale_hi; c += TADO_GRAPH_STEP_C) {
       const int y = tempY((float)c);
       snprintf(label, sizeof label, "%dC", c);
-      tft.drawString(label, 2, c == 30 ? y : (c == 10 ? y - 8 : y - 4), 1);
+      tft.drawString(label, 2, c == scale_hi ? y : (c == scale_lo ? y - 8 : y - 4), 1);
    }
    for (int h = 3; h <= 12; h += 3) {
       snprintf(label, sizeof label, "-%dh", h);
