@@ -151,6 +151,7 @@ while True:
       read_DHW_tank_temp_t5                     = instrument.read_register(115, 0)  
       read_high_pressure                        = instrument.read_register(116, 0)  
       read_low_pressure                         = instrument.read_register(117, 0)  
+      read_function_setting                     = instrument.read_register(5, 0)    # bit 6 Silent mode (0=Normal, 1=silent) Bit 7 (0=level1 silent, 1=level2 silent) 
 
 
    logger.info("midea/current %d"                           %read_current)
@@ -172,6 +173,7 @@ while True:
    logger.info("midea/low_pressure %d"                      %read_low_pressure)
    logger.info("midea/outside_temperature %d"               %read_outdoor_temp_t4)
    logger.info("midea/condenser_temperature %d"             %read_condenser_temp_t3)
+   logger.info("midea/function_setting %d"                  %read_function_setting)
 
    client.publish("midea/current"                         , str(read_current))
    client.publish("midea/voltage"                         , str(read_voltage))
@@ -192,6 +194,7 @@ while True:
    client.publish("midea/low_pressure"                    , str(read_low_pressure))
    client.publish("midea/outside_temperature"             , str(read_outdoor_temp_t4))
    client.publish("midea/condenser_temperature"           , str(read_condenser_temp_t3))
+   client.publish("midea/function_setting"                , str(read_function_setting))
 
    time.sleep(30)
 
