@@ -132,38 +132,66 @@ while True:
         hw_scheduled_state = wanted
 
    with modbus_lock:
-      read_current            = instrument.read_register(118, 0)  # Registernumber, number of decimals
-      read_voltage            = instrument.read_register(119, 0)  # Registernumber, number of decimals
-      read_power_mode         = instrument.read_register(0, 0)    # Registernumber, number of decimals
-      read_fan_speed          = instrument.read_register(102, 0)  # Registernumber, number of decimals
-      read_target_temperature = instrument.read_register(4, 0)    # Registernumber, number of decimals
-      read_water_in           = instrument.read_register(104, 0)  # Registernumber, number of decimals
-      read_water_out          = instrument.read_register(105, 0)  # Registernumber, number of decimals
-      read_t3                 = instrument.read_register(106, 0)  # Registernumber, number of decimals
-      read_t4                 = instrument.read_register(107, 0)  # Registernumber, number of decimals
-      read_outside_temp       = instrument.read_register(136, 0)  # Registernumber, number of decimals
+      read_current                              = instrument.read_register(118, 0)  
+      read_voltage                              = instrument.read_register(119, 0)  
+      read_power_mode                           = instrument.read_register(0, 0)    
+      read_fan_speed                            = instrument.read_register(102, 0)  
+      read_target_temperature                   = instrument.read_register(4, 0)    
+      read_water_in                             = instrument.read_register(104, 0)  
+      read_water_out                            = instrument.read_register(105, 0)  
+      read_condenser_temp_t3                    = instrument.read_register(106, 0)  
+      read_outdoor_temp_t4                      = instrument.read_register(107, 0)  
+      read_discharge_temp                       = instrument.read_register(108, 0)  
+      read_suction_temp                         = instrument.read_register(109, 0)  
+      read_total_water_outlet_temp_t1           = instrument.read_register(110, 0)  
+      read_water_outlet_after_backup_heater_t1b = instrument.read_register(111, 0)  
+      read_refrigerant_liquid_temp_t2           = instrument.read_register(112, 0)  
+      read_refrigerant_gas_temp_t2              = instrument.read_register(113, 0)  
+      read_room_temperature_ta                  = instrument.read_register(114, 0)  
+      read_DHW_tank_temp_t5                     = instrument.read_register(115, 0)  
+      read_high_pressure                        = instrument.read_register(116, 0)  
+      read_low_pressure                         = instrument.read_register(117, 0)  
 
-   logger.info("midea/current %d"            %read_current)
-   logger.info("midea/voltage %d"            %read_voltage)
-   logger.info("midea/power_mode %d"         %read_power_mode) #(HW=bit2 CH=bit1)
-   logger.info("midea/fan_speed %d"          %read_fan_speed)
-   logger.info("midea/target_temperature %d" %read_target_temperature)
-   logger.info("midea/water_in %d"           %read_water_in)
-   logger.info("midea/water_out %d"          %read_water_out)
-   logger.info("midea/t3 %d"                 %read_t3)
-   logger.info("midea/t4 %d"                 %read_t4)
-   logger.info("midea/outside_temperature %d" %read_outside_temp)
 
-   client.publish("midea/current"            , str(read_current))
-   client.publish("midea/voltage"            , str(read_voltage))
-   client.publish("midea/power_mode"         , str(read_power_mode))
-   client.publish("midea/fan_speed"          , str(read_fan_speed))
-   client.publish("midea/target_temperature" , str(read_target_temperature))
-   client.publish("midea/water_in"           , str(read_water_in))
-   client.publish("midea/water_out"          , str(read_water_out))
-   client.publish("midea/t3"                 , str(read_t3))
-   client.publish("midea/t4"                 , str(read_t4))
-   client.publish("midea/outside_temperature", str(read_outside_temp))
+   logger.info("midea/current %d"                           %read_current)
+   logger.info("midea/voltage %d"                           %read_voltage)
+   logger.info("midea/power_mode %d"                        %read_power_mode) #(HW=bit2 CH=bit1)
+   logger.info("midea/fan_speed %d"                         %read_fan_speed)
+   logger.info("midea/target_temperature %d"                %read_target_temperature)
+   logger.info("midea/water_in %d"                          %read_water_in)
+   logger.info("midea/water_out %d"                         %read_water_out)
+   logger.info("midea/t3 %d"                                %read_condenser_temp_t3)
+   logger.info("midea/t4 %d"                                %read_outdoor_temp_t4)
+   logger.info("midea/DHW_tank_temperature %d"              %read_DHW_tank_temp_t5)
+   logger.info("midea/total_water_outlet_temperature %d"    %read_total_water_outlet_temp_t1)
+   logger.info("midea/water_outlet_after_backup_heater %d"  %read_water_outlet_after_backup_heater_t1b)
+   logger.info("midea/refrigerant_liquid_temperature %d"    %read_refrigerant_liquid_temp_t2)
+   logger.info("midea/refrigerant_gas_temperature %d"       %read_refrigerant_gas_temp_t2)
+   logger.info("midea/room_temperature %d"                  %read_room_temperature_ta)
+   logger.info("midea/high_pressure %d"                     %read_high_pressure)
+   logger.info("midea/low_pressure %d"                      %read_low_pressure)
+   logger.info("midea/outside_temperature %d"               %read_outdoor_temp_t4)
+   logger.info("midea/condenser_temperature %d"             %read_condenser_temp_t3)
+
+   client.publish("midea/current"                         , str(read_current))
+   client.publish("midea/voltage"                         , str(read_voltage))
+   client.publish("midea/power_mode"                      , str(read_power_mode))
+   client.publish("midea/fan_speed"                       , str(read_fan_speed))
+   client.publish("midea/target_temperature"              , str(read_target_temperature))
+   client.publish("midea/water_in"                        , str(read_water_in))
+   client.publish("midea/water_out"                       , str(read_water_out))
+   client.publish("midea/t3"                              , str(read_condenser_temp_t3))
+   client.publish("midea/t4"                              , str(read_outdoor_temp_t4))
+   client.publish("midea/DHW_tank_temperature"            , str(read_DHW_tank_temp_t5))
+   client.publish("midea/total_water_outlet_temperature"  , str(read_total_water_outlet_temp_t1))
+   client.publish("midea/water_outlet_after_backup_heater", str(read_water_outlet_after_backup_heater_t1b))
+   client.publish("midea/refrigerant_liquid_temperature"  , str(read_refrigerant_liquid_temp_t2))
+   client.publish("midea/refrigerant_gas_temperature"     , str(read_refrigerant_gas_temp_t2))
+   client.publish("midea/room_temperature"                , str(read_room_temperature_ta))
+   client.publish("midea/high_pressure"                   , str(read_high_pressure))
+   client.publish("midea/low_pressure"                    , str(read_low_pressure))
+   client.publish("midea/outside_temperature"             , str(read_outdoor_temp_t4))
+   client.publish("midea/condenser_temperature"           , str(read_condenser_temp_t3))
 
    time.sleep(30)
 
