@@ -3,3 +3,4 @@ tado/tado_secret.py
 CYD/src/generated/*.h
 TadoMQTT/tado_pairing.json
 CYD/patches/*
+tado/tado_pairing.json

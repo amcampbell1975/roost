@@ -7,6 +7,7 @@ import paho.mqtt.client as mqtt #sudo apt install python3-paho-mqtt
 import os
 import sys
 import logging
+import threading
 from logging.handlers import RotatingFileHandler
 
 instrument = minimalmodbus.Instrument('/dev/ttyUSB0', 1)  # port name, slave address (in decimal)
@@ -29,6 +30,27 @@ handler.setFormatter(formatter)
 logger.addHandler(handler)
 logger.setLevel(logging.DEBUG)
 logger.setLevel(1)
+
+
+# Hot water schedule (local time of this computer). The heat pump is switched to hot water at
+# HW_SCHEDULE_TEMP between the ON and OFF times (cheap-rate electricity) and switched off the rest of
+# the day. It is applied when the wanted state changes, so a manual change from the heat pump's panel
+# or a midea/set_temperature message lasts until the next ON or OFF time.
+HW_SCHEDULE_ON   = (2, 30)    # hour, minute
+HW_SCHEDULE_OFF  = (5, 0)
+HW_SCHEDULE_TEMP = 60         # degrees C (20..60)
+
+# The MQTT callback runs in another thread; only one thread may use the modbus port at a time.
+modbus_lock = threading.Lock()
+
+def hw_schedule_wanted(t):
+    """True if hot water should be on at time t (a time.struct_time)."""
+    minutes = t.tm_hour * 60 + t.tm_min
+    on  = HW_SCHEDULE_ON[0]  * 60 + HW_SCHEDULE_ON[1]
+    off = HW_SCHEDULE_OFF[0] * 60 + HW_SCHEDULE_OFF[1]
+    if on <= off:
+        return on <= minutes < off
+    return minutes >= on or minutes < off      # window that crosses midnight
 
 
 # The callback for when the client receives a CONNACK response from the server.
@@ -72,14 +94,14 @@ def Modbus_HW(enable=True, temperature=45):# min=20 Max=60
          POWER = 0x4
     else:
          POWER = 0x0
-    instrument.write_register(0, POWER, 0)  # Registernumber, number of decimals
-    instrument.write_register(4, temperature, 0)  # Registernumber, number of decimals
+    with modbus_lock:
+        instrument.write_register(0, POWER, 0)  # Registernumber, number of decimals
+        instrument.write_register(4, temperature, 0)  # Registernumber, number of decimals
 
-
-Modbus_HW(enable=True, temperature=40)
-Modbus_HW(enable=False, temperature=21)
 
 import time
+logger.info("Waiting 30 seconds before starting")
+
 time.sleep(30)
 
 
@@ -93,41 +115,33 @@ logger.info("Connected")
 
 client.loop_start()
 
+hw_scheduled_state = None      # None until the schedule has been applied once after start-up
+
 while True:
    t= time.localtime()
    #print("now=" , t.tm_hour, t.tm_min ,t.tm_sec, " " , time.asctime())
 
-#   if t.tm_hour == 4 and t.tm_min == 0:
-#        Modbus_HW(enable=True, temperature=40)
-#        logger.info("Enable HW")
+   wanted = hw_schedule_wanted(t)
+   if wanted != hw_scheduled_state:           # also true on the first pass after start-up
+        if wanted:
+             Modbus_HW(enable=True, temperature=HW_SCHEDULE_TEMP)
+             logger.info("Schedule: enable HW at %d C" %HW_SCHEDULE_TEMP)
+        else:
+             Modbus_HW(enable=False, temperature=20)
+             logger.info("Schedule: disable HW")
+        hw_scheduled_state = wanted
 
-   if t.tm_hour == 5 and t.tm_min == 0:
-        Modbus_HW(enable=False, temperature=21)
-        logger.info("Disable HW")
-
-#   if t.tm_hour == 15 and t.tm_min == 30:
-#        Modbus_HW(enable=True, temperature=45)
-#        logger.info("Enable HW")
-
-   if t.tm_hour == 20 and t.tm_min == 0:
-        Modbus_HW(enable=False, temperature=20)
-        logger.info("Disable HW")
-
-#   if t.tm_hour == 16 and t.tm_min ==23:
-#        Modbus_HW(enable=False, temperature=20)
-#        logger.info("Enable HW")
-
-
-   read_current            = instrument.read_register(118, 0)  # Registernumber, number of decimals
-   read_voltage            = instrument.read_register(119, 0)  # Registernumber, number of decimals
-   read_power_mode         = instrument.read_register(0, 0)    # Registernumber, number of decimals
-   read_fan_speed          = instrument.read_register(102, 0)  # Registernumber, number of decimals
-   read_target_temperature = instrument.read_register(4, 0)    # Registernumber, number of decimals
-   read_water_in           = instrument.read_register(104, 0)  # Registernumber, number of decimals
-   read_water_out          = instrument.read_register(105, 0)  # Registernumber, number of decimals
-   read_t3                 = instrument.read_register(106, 0)  # Registernumber, number of decimals
-   read_t4                 = instrument.read_register(107, 0)  # Registernumber, number of decimals
-   read_outside_temp       = instrument.read_register(136, 0)  # Registernumber, number of decimals
+   with modbus_lock:
+      read_current            = instrument.read_register(118, 0)  # Registernumber, number of decimals
+      read_voltage            = instrument.read_register(119, 0)  # Registernumber, number of decimals
+      read_power_mode         = instrument.read_register(0, 0)    # Registernumber, number of decimals
+      read_fan_speed          = instrument.read_register(102, 0)  # Registernumber, number of decimals
+      read_target_temperature = instrument.read_register(4, 0)    # Registernumber, number of decimals
+      read_water_in           = instrument.read_register(104, 0)  # Registernumber, number of decimals
+      read_water_out          = instrument.read_register(105, 0)  # Registernumber, number of decimals
+      read_t3                 = instrument.read_register(106, 0)  # Registernumber, number of decimals
+      read_t4                 = instrument.read_register(107, 0)  # Registernumber, number of decimals
+      read_outside_temp       = instrument.read_register(136, 0)  # Registernumber, number of decimals
 
    logger.info("midea/current %d"            %read_current)
    logger.info("midea/voltage %d"            %read_voltage)
