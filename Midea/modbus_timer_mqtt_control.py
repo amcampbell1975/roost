@@ -99,6 +99,39 @@ def Modbus_HW(enable=True, temperature=45):# min=20 Max=60
         instrument.write_register(4, temperature, 0)  # Registernumber, number of decimals
 
 
+# Extra live power/COP registers (value = register / 100). Not every unit implements all of them, so each is read
+# on its own: a register the heat pump rejects is skipped (and logged once) without affecting the readings above.
+# (register, MQTT topic, unit). Register meanings come from forum/GitHub register lists and are NOT confirmed for this
+# unit: check the values against the unit's display/known power before relying on them.
+EXTRA_REGISTERS = [
+    (138, "midea/water_flow_m3h",       "m3/h"),   # water flow rate (two independent register lists)
+    (140, "midea/heating_capacity_kw",  "kW"),     # live thermal output (one list names it Heat_Pump_Capacity)
+    (141, "midea/power_input_kw",       "kW"),     # live electrical input
+    (142, "midea/cop",                  ""),       # live COP
+    (178, "midea/cooling_capacity_kw",  "kW"),
+    (179, "midea/cooling_renewable_kw", "kW"),
+    (180, "midea/cooling_power_kw",     "kW"),
+    (181, "midea/eer",                  ""),
+    (182, "midea/dhw_capacity_kw",      "kW"),     # live hot water thermal output
+    (183, "midea/dhw_renewable_kw",     "kW"),
+    (184, "midea/dhw_power_kw",         "kW"),     # live hot water electrical input
+    (185, "midea/dhw_cop",              ""),
+]
+extra_register_failed = set()
+
+def read_extra_registers():
+    """Return {topic: value} for the EXTRA_REGISTERS that could be read. Caller holds modbus_lock."""
+    result = {}
+    for register, topic, unit in EXTRA_REGISTERS:
+        try:
+            result[topic] = instrument.read_register(register, 0) / 100.0
+        except Exception as e:
+            if register not in extra_register_failed:
+                extra_register_failed.add(register)
+                logger.info("register %d (%s) not read: %s" %(register, topic, e))
+    return result
+
+
 import time
 logger.info("Waiting 30 seconds before starting")
 
@@ -154,6 +187,9 @@ while True:
       read_function_setting                     = instrument.read_register(5, 0)    # bit 6 Silent mode (0=Normal, 1=silent) Bit 7 (0=level1 silent, 1=level2 silent) 
 
 
+   with modbus_lock:
+      extra_values = read_extra_registers()
+
    logger.info("midea/current %d"                           %read_current)
    logger.info("midea/voltage %d"                           %read_voltage)
    logger.info("midea/power_mode %d"                        %read_power_mode) #(HW=bit2 CH=bit1)
@@ -195,6 +231,11 @@ while True:
    client.publish("midea/outside_temperature"             , str(read_outdoor_temp_t4))
    client.publish("midea/condenser_temperature"           , str(read_condenser_temp_t3))
    client.publish("midea/function_setting"                , str(read_function_setting))
+
+   for register, topic, unit in EXTRA_REGISTERS:
+      if topic in extra_values:
+         logger.info("%s %.2f %s (register %d)" %(topic, extra_values[topic], unit, register))
+         client.publish(topic, "%.2f" %extra_values[topic])
 
    time.sleep(30)
 
