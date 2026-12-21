@@ -97,6 +97,7 @@ struct LatestData {
    float midea_power_mode = 0;
    float midea_fan_speed = 0;
    float midea_target_temperature = 0;
+   bool  midea_timer_mode = false;   // hot water timer mode (midea/mode = "timer"); false = manual
    float solaredge_power = 0;
    float anker_power = 0;
    float anker_energy = 0;
@@ -1062,9 +1063,9 @@ static bool readTouch(int& x, int& y) {
    return true;
 }
 
-// Heat pump view, opened by touching the heat pump icon: hot-water set-point buttons (OFF / 40 C /
-// 45 C / 50 C / 60 C) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them.
-// Touching the graph closes the view; so does a set-point button (after publishing it).
+// Heat pump view, opened by touching the heat pump icon: hot-water buttons (OFF / 40 C / 45 C /
+// 50 C / 60 C / Timer) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them.
+// Touching the graph closes the view; so does a button (after publishing it).
 static void AshpGraph(int graph_x) {
    const float KW_MAX = 3.0f;
    const int   GW     = SCREEN_W - graph_x;    // graph width: the newest GW samples are shown
@@ -1106,14 +1107,17 @@ static void AshpView() {
    const int GRAPH_X = 70;                      // graph starts here; buttons are in 0..GRAPH_X-1
    const int BOX_X   = 4;
    const int BOX_W   = 62;
-   const int BOX_H   = 42;
+   const int BOX_H   = 34;                      // six buttons: 4 + 6 * (34 + 4) = 232 pixels
    const int BOX_GAP = 4;
-   struct Option { const char* label; const char* payload; float target; };
-   static const Option options[] = {{"OFF", "0", MIDEA_OFF_TARGET_TEMP}, 
-                                    {"40 C", "40", 40}, 
-                                    {"45 C", "45", 45},
-                                    {"50 C", "50", 50}, 
-                                    {"60 C", "60", 60}};
+   // A temperature button publishes midea/set_temperature (the control script then leaves timer mode);
+   // Timer publishes midea/mode = timer (retained).
+   struct Option { const char* label; const char* payload; float target; bool timer; };
+   static const Option options[] = {{"OFF",   "0",     MIDEA_OFF_TARGET_TEMP, false},
+                                    {"40 C",  "40",    40, false},
+                                    {"45 C",  "45",    45, false},
+                                    {"50 C",  "50",    50, false},
+                                    {"60 C",  "60",    60, false},
+                                    {"Timer", "timer", 0,  true}};
    const int OPTION_COUNT = sizeof options / sizeof options[0];
    auto boxY = [&](int i) { return BOX_GAP + i * (BOX_H + BOX_GAP); };
 
@@ -1121,7 +1125,10 @@ static void AshpView() {
    AshpGraph(GRAPH_X);
    tft.setTextColor(TFT_WHITE, TFT_BLACK);
    for (int i = 0; i < OPTION_COUNT; i++) {
-      const bool active = fabsf(latest_data.midea_target_temperature - options[i].target) < 0.5f;
+      // In timer mode only the Timer button is highlighted, otherwise the button matching the target
+      const bool active = options[i].timer ? latest_data.midea_timer_mode
+                        : (!latest_data.midea_timer_mode &&
+                           fabsf(latest_data.midea_target_temperature - options[i].target) < 0.5f);
       tft.drawRect(BOX_X, boxY(i), BOX_W, BOX_H, active ? TFT_GREEN : TFT_DARKGREY);
       tft.drawString(options[i].label, BOX_X + 14, boxY(i) + BOX_H / 2 - 8, 2);
    }
@@ -1147,7 +1154,10 @@ static void AshpView() {
       for (int i = 0; i < OPTION_COUNT; i++) {
          if (x >= BOX_X && x < BOX_X + BOX_W && y >= boxY(i) && y < boxY(i) + BOX_H) {
             tft.drawRect(BOX_X, boxY(i), BOX_W, BOX_H, TFT_WHITE);
-            client.publish("midea/set_temperature", options[i].payload);
+            if (options[i].timer)
+               client.publish("midea/mode", options[i].payload, true);    // retained
+            else
+               client.publish("midea/set_temperature", options[i].payload);
             delay(500);
             return;
          }
@@ -1290,6 +1300,10 @@ static void updateSolarEnergy(uint32_t now) {
 static void onPlug1(const uint8_t* data, unsigned int len, float value) {
    latest_data.plug_heater = (int)value;
 }
+// midea/mode is "timer" or "manual" (retained; published by the Midea control script on the Pi).
+static void onMideaMode(const uint8_t* data, unsigned int len, float value) {
+   latest_data.midea_timer_mode = (len >= 5 && memcmp(data, "timer", 5) == 0);
+}
 static void onImmersionPower(const uint8_t* data, unsigned int len, float value) {
    latest_data.immersion_power = value;
    latest_data.immersion_on = value > 0 ? 1 : 0;
@@ -1365,6 +1379,7 @@ static const Binding BINDINGS[] = {
    {"midea/power_mode",             &latest_data.midea_power_mode,        1,  NULL,            NULL, SRC_NONE},
    {"midea/fan_speed",              &latest_data.midea_fan_speed,         1,  NULL,            NULL, SRC_NONE},
    {"midea/target_temperature",     &latest_data.midea_target_temperature,1,  NULL,            NULL, SRC_NONE},
+   {"midea/mode",                   NULL,                                 1,  NULL,            onMideaMode, SRC_NONE},
    {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge, SRC_SOLAR},
    {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},
 };
