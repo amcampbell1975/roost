@@ -32,16 +32,29 @@ logger.setLevel(logging.DEBUG)
 logger.setLevel(1)
 
 
-# Hot water schedule (local time of this computer). The heat pump is switched to hot water at
-# HW_SCHEDULE_TEMP between the ON and OFF times (cheap-rate electricity) and switched off the rest of
-# the day. It is applied when the wanted state changes, so a manual change from the heat pump's panel
-# or a midea/set_temperature message lasts until the next ON or OFF time.
+# Hot water schedule (local time of this computer). In TIMER mode the heat pump is switched to hot
+# water at HW_SCHEDULE_TEMP between the ON and OFF times (cheap-rate electricity) and switched off the
+# rest of the day. It is applied when the wanted state changes, so a manual change from the heat pump's
+# panel lasts until the next ON or OFF time.
+#
+# Mode, set through the retained MQTT topic midea/mode:
+#   "timer"  - follow the schedule. Selecting it applies the schedule straight away (outside the
+#              ON-OFF times that means hot water off).
+#   "manual" - never touch the heat pump on a schedule. Any midea/set_temperature message (the buttons
+#              on the CYD) switches to manual and sets that temperature; the script publishes
+#              "manual" to midea/mode so displays can follow.
+# After a restart the script resumes the mode held in the retained message, or TIMER if there is none.
 HW_SCHEDULE_ON   = (2, 30)    # hour, minute
 HW_SCHEDULE_OFF  = (5, 0)
 HW_SCHEDULE_TEMP = 60         # degrees C (20..60)
 
 # The MQTT callback runs in another thread; only one thread may use the modbus port at a time.
 modbus_lock = threading.Lock()
+
+timer_lock         = threading.Lock()   # protects timer_mode and hw_scheduled_state
+timer_mode         = None               # None until known, then True (timer) or False (manual)
+hw_scheduled_state = None               # None until the schedule has been applied once
+mode_received      = threading.Event()  # set when midea/mode has been received (retained message)
 
 def hw_schedule_wanted(t):
     """True if hot water should be on at time t (a time.struct_time)."""
@@ -53,11 +66,40 @@ def hw_schedule_wanted(t):
     return minutes >= on or minutes < off      # window that crosses midnight
 
 
+def apply_timer_schedule(force=False):
+    """In timer mode, write the scheduled state when it has changed (or when force is set)."""
+    global hw_scheduled_state
+    with timer_lock:
+        if not timer_mode:
+            return
+        wanted = hw_schedule_wanted(time.localtime())
+        if force or wanted != hw_scheduled_state:   # also true on the first pass after start-up
+            if wanted:
+                Modbus_HW(enable=True, temperature=HW_SCHEDULE_TEMP)
+                logger.info("Schedule: enable HW at %d C" %HW_SCHEDULE_TEMP)
+            else:
+                Modbus_HW(enable=False, temperature=20)
+                logger.info("Schedule: disable HW")
+            hw_scheduled_state = wanted
+
+
+def set_timer_mode(enabled):
+    """Change mode. Returns True if it changed. Does not touch the heat pump or publish."""
+    global timer_mode
+    with timer_lock:
+        changed = (timer_mode != enabled)
+        timer_mode = enabled
+    if changed:
+        logger.info("Mode: %s" %("timer" if enabled else "manual"))
+    return changed
+
+
 # The callback for when the client receives a CONNACK response from the server.
 def on_connect(client, userdata, flags, rc):
     logger.info("Connected with result code "+str(rc))
     client.subscribe("midea/set_temperature")
     client.subscribe("midea/set_power")
+    client.subscribe("midea/mode")
 
     # Subscribing in on_connect() means that if we lose the connection and
     # reconnect then subscriptions will be renewed.
@@ -69,7 +111,16 @@ def on_message(client, obj, msg):
 # The callback for when a PUBLISH message is received from the server.
 def on_message(client, userdata, msg):
     logger.info(msg.topic+" "+str(msg.payload))
-    if msg.topic=="midea/set_temperature":
+    if msg.topic=="midea/mode":
+       wanted_timer = msg.payload.decode(errors="ignore").strip().lower() == "timer"
+       was_timer = timer_mode
+       set_timer_mode(wanted_timer)
+       mode_received.set()
+       if wanted_timer and not was_timer:
+           apply_timer_schedule(force=True)            # switching to timer applies the schedule at once
+    elif msg.topic=="midea/set_temperature":
+       if set_timer_mode(False):                       # a temperature button means manual mode
+           client.publish("midea/mode", "manual", retain=True)
        p=str(msg.payload)
        p=p[2:-1] # skip the first 2 and last chars b'1.234'
        temperature=float(p)
@@ -105,6 +156,7 @@ def Modbus_HW(enable=True, temperature=45):# min=20 Max=60
 # unit: check the values against the unit's display/known power before relying on them.
 EXTRA_REGISTERS = [
     (138, "midea/water_flow_m3h",       "m3/h"),   # water flow rate (two independent register lists)
+    (139, "midea/reg139",               ""),       # unknown (probably real-time heating figure), /100. Watch it
     (140, "midea/heating_capacity_kw",  "kW"),     # live thermal output (one list names it Heat_Pump_Capacity)
     (141, "midea/power_input_kw",       "kW"),     # live electrical input
     (142, "midea/cop",                  ""),       # live COP
@@ -116,8 +168,66 @@ EXTRA_REGISTERS = [
     (183, "midea/dhw_renewable_kw",     "kW"),
     (184, "midea/dhw_power_kw",         "kW"),     # live hot water electrical input
     (185, "midea/dhw_cop",              ""),
+    (186, "midea/modbus_version",       ""),
 ]
 extra_register_failed = set()
+
+# Cumulative energy counters, registers 143-177. Energies are 32 bit values stored as two 16 bit registers (first
+# register = high word, second = low word). Units: kWh x1 on R32 units, kWh x100 on R290 units, so set ENERGY_SCALE
+# to 1.0 (R32) or 0.01 (R290). Efficiency values are x100. As with the registers above, the layout is taken from
+# published register lists and is NOT confirmed for this unit; the raw words are also published as midea/raw/<n> so
+# the decoding can be checked (and corrected) against real data.
+ENERGY_SCALE        = 1.0
+ENERGY_BLOCK        = (143, 35)         # first register, count: 143..177
+PUBLISH_RAW_ENERGY  = True
+ENERGY_PAIRS = [   # (first register, topic)
+    (143, "midea/total_electric_energy_kwh"),       # total electricity consumed
+    (145, "midea/total_heat_energy_kwh"),           # total heat produced
+    (154, "midea/heating_energy_kwh"),              # space heating: heat produced
+    (156, "midea/heating_renewable_energy_kwh"),
+    (158, "midea/heating_electric_energy_kwh"),     #                electricity consumed
+    (161, "midea/cooling_energy_kwh"),
+    (163, "midea/cooling_renewable_energy_kwh"),
+    (165, "midea/cooling_electric_energy_kwh"),
+    (168, "midea/dhw_energy_kwh"),                  # hot water: heat produced
+    (170, "midea/dhw_renewable_energy_kwh"),
+    (172, "midea/dhw_electric_energy_kwh"),         #            electricity consumed
+]
+ENERGY_RATIOS = [  # (register, topic), value = register / 100
+    (160, "midea/heating_cumulative_cop"),
+    (167, "midea/cooling_cumulative_eer"),
+    (174, "midea/dhw_cumulative_cop"),
+]
+energy_block_failed = False
+
+def read_energy_block():
+    """Return {register: raw word} for ENERGY_BLOCK, or {} if the heat pump rejects it. Caller holds modbus_lock."""
+    global energy_block_failed
+    first, count = ENERGY_BLOCK
+    try:
+        words = instrument.read_registers(first, count)
+    except Exception as e:
+        if not energy_block_failed:
+            energy_block_failed = True
+            logger.info("energy registers %d..%d not read: %s" %(first, first+count-1, e))
+        return {}
+    return dict((first+i, w) for i, w in enumerate(words))
+
+def energy_messages(words):
+    """Turn the raw words into a list of (topic, text) MQTT messages."""
+    messages = []
+    for register, topic in ENERGY_PAIRS:
+        if register in words and register+1 in words:
+            value = ((words[register] << 16) | words[register+1]) * ENERGY_SCALE
+            messages.append((topic, "%.2f" %value))
+    for register, topic in ENERGY_RATIOS:
+        if register in words:
+            messages.append((topic, "%.2f" %(words[register] / 100.0)))
+    if PUBLISH_RAW_ENERGY:
+        for register in sorted(words):
+            messages.append(("midea/raw/%d" %register, str(words[register])))
+    return messages
+
 
 def read_extra_registers():
     """Return {topic: value} for the EXTRA_REGISTERS that could be read. Caller holds modbus_lock."""
@@ -148,21 +258,16 @@ logger.info("Connected")
 
 client.loop_start()
 
-hw_scheduled_state = None      # None until the schedule has been applied once after start-up
+# The retained midea/mode message arrives straight after subscribing; with none, start in timer mode.
+if not mode_received.wait(5):
+    if set_timer_mode(True):
+        client.publish("midea/mode", "timer", retain=True)
 
 while True:
    t= time.localtime()
    #print("now=" , t.tm_hour, t.tm_min ,t.tm_sec, " " , time.asctime())
 
-   wanted = hw_schedule_wanted(t)
-   if wanted != hw_scheduled_state:           # also true on the first pass after start-up
-        if wanted:
-             Modbus_HW(enable=True, temperature=HW_SCHEDULE_TEMP)
-             logger.info("Schedule: enable HW at %d C" %HW_SCHEDULE_TEMP)
-        else:
-             Modbus_HW(enable=False, temperature=20)
-             logger.info("Schedule: disable HW")
-        hw_scheduled_state = wanted
+   apply_timer_schedule()                     # does nothing in manual mode
 
    with modbus_lock:
       read_current                              = instrument.read_register(118, 0)  
@@ -189,6 +294,7 @@ while True:
 
    with modbus_lock:
       extra_values = read_extra_registers()
+      energy_words = read_energy_block()
 
    logger.info("midea/current %d"                           %read_current)
    logger.info("midea/voltage %d"                           %read_voltage)
@@ -236,6 +342,11 @@ while True:
       if topic in extra_values:
          logger.info("%s %.2f %s (register %d)" %(topic, extra_values[topic], unit, register))
          client.publish(topic, "%.2f" %extra_values[topic])
+
+   for topic, text in energy_messages(energy_words):
+      if not topic.startswith("midea/raw/"):      # keep the raw words out of the (small, rotating) log file
+         logger.info("%s %s" %(topic, text))
+      client.publish(topic, text)
 
    time.sleep(30)
 
