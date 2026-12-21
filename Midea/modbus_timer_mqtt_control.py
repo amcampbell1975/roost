@@ -32,10 +32,11 @@ logger.setLevel(logging.DEBUG)
 logger.setLevel(1)
 
 
-# Hot water schedule (local time of this computer). In TIMER mode the heat pump is switched to hot
-# water at HW_SCHEDULE_TEMP between the ON and OFF times (cheap-rate electricity) and switched off the
-# rest of the day. It is applied when the wanted state changes, so a manual change from the heat pump's
-# panel lasts until the next ON or OFF time.
+# Hot water schedule (local time of this computer). In TIMER mode the hot water target follows
+# HW_SCHEDULE: each entry is (hour, minute, temperature) and applies from that time until the next
+# entry (the last entry runs on past midnight to the first). A temperature of 20 means hot water off.
+# It is applied when the wanted temperature changes, so a manual change from the heat pump's panel
+# lasts until the next entry.
 #
 # Mode, set through the retained MQTT topic midea/mode:
 #   "timer"  - follow the schedule. Selecting it applies the schedule straight away (outside the
@@ -44,41 +45,46 @@ logger.setLevel(1)
 #              on the CYD) switches to manual and sets that temperature; the script publishes
 #              "manual" to midea/mode so displays can follow.
 # After a restart the script resumes the mode held in the retained message, or TIMER if there is none.
-HW_SCHEDULE_ON   = (2, 30)    # hour, minute
-HW_SCHEDULE_OFF  = (5, 0)
-HW_SCHEDULE_TEMP = 60         # degrees C (20..60)
+HW_SCHEDULE = [               # (hour, minute, degrees C 20..60; 20 = off), in any order
+    ( 2, 30, 60),             # cheap-rate electricity: heat to 60 C
+    ( 5,  0, 20),             # off
+    (17,  0, 45),             # evening: keep the top of the tank at 45 C for showers
+    (20, 30, 20),             # off until 02:30
+]
+HW_OFF_TEMP = 20
 
 # The MQTT callback runs in another thread; only one thread may use the modbus port at a time.
 modbus_lock = threading.Lock()
 
 timer_lock         = threading.Lock()   # protects timer_mode and hw_scheduled_state
 timer_mode         = None               # None until known, then True (timer) or False (manual)
-hw_scheduled_state = None               # None until the schedule has been applied once
+hw_scheduled_state = None               # temperature last applied by the schedule; None until applied once
 mode_received      = threading.Event()  # set when midea/mode has been received (retained message)
 
 def hw_schedule_wanted(t):
-    """True if hot water should be on at time t (a time.struct_time)."""
+    """Scheduled temperature (20 = off) at time t (a time.struct_time)."""
     minutes = t.tm_hour * 60 + t.tm_min
-    on  = HW_SCHEDULE_ON[0]  * 60 + HW_SCHEDULE_ON[1]
-    off = HW_SCHEDULE_OFF[0] * 60 + HW_SCHEDULE_OFF[1]
-    if on <= off:
-        return on <= minutes < off
-    return minutes >= on or minutes < off      # window that crosses midnight
+    entries = sorted((h * 60 + m, temp) for h, m, temp in HW_SCHEDULE)
+    wanted = entries[-1][1]                     # before the first entry: the last one carries over midnight
+    for start, temp in entries:
+        if start <= minutes:
+            wanted = temp
+    return max(HW_OFF_TEMP, min(60, wanted))
 
 
 def apply_timer_schedule(force=False):
-    """In timer mode, write the scheduled state when it has changed (or when force is set)."""
+    """In timer mode, write the scheduled temperature when it has changed (or when force is set)."""
     global hw_scheduled_state
     with timer_lock:
         if not timer_mode:
             return
         wanted = hw_schedule_wanted(time.localtime())
         if force or wanted != hw_scheduled_state:   # also true on the first pass after start-up
-            if wanted:
-                Modbus_HW(enable=True, temperature=HW_SCHEDULE_TEMP)
-                logger.info("Schedule: enable HW at %d C" %HW_SCHEDULE_TEMP)
+            if wanted > HW_OFF_TEMP:
+                Modbus_HW(enable=True, temperature=wanted)
+                logger.info("Schedule: enable HW at %d C" %wanted)
             else:
-                Modbus_HW(enable=False, temperature=20)
+                Modbus_HW(enable=False, temperature=HW_OFF_TEMP)
                 logger.info("Schedule: disable HW")
             hw_scheduled_state = wanted
 
