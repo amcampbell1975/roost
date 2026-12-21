@@ -25,9 +25,11 @@
 #define POWER_W   160
 #define POWER_H   160
 #define TANK_X    250
-#define TANK_Y    20
+#define TANK_Y    4
 #define TANK_W    60
-#define TANK_H    220
+#define TANK_LABEL_H 30                    // space above the four temperature layers for the ASHP hot water target
+#define TANK_LAYER_H 41                    // height of each of the four layers
+#define TANK_H    (TANK_LABEL_H + 4 * TANK_LAYER_H)   // the layers therefore start 30 px lower than before (y = 34)
 #define ASHP_X    178
 #define ASHP_Y    5       // sits 15 px higher than before to make room for the energy line (ends where the battery starts)
 #define ASHP_W    70

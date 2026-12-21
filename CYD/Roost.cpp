@@ -447,10 +447,21 @@ static void HotWater() {
    char buf[24];
 
    sprite_tank.fillScreen(TFT_BLACK);
+
+   // Heat pump hot water target (small text above the tank). Hot water is enabled by bit 2 of power_mode.
+   sprite_tank.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+   sprite_tank.drawString("HW target", 3, 2, 1);
+   if (((int)latest_data.midea_power_mode & 4) != 0)
+      snprintf(buf, sizeof buf, "%d C", (int)(latest_data.midea_target_temperature + 0.5f));
+   else
+      snprintf(buf, sizeof buf, "Off");
+   sprite_tank.setTextColor(TFT_WHITE, TFT_BLACK);
+   sprite_tank.drawString(buf, 3, 12, 2);
+
    for (int layer = 0; layer < 4; layer++) {
-      const int y = 41 * layer;
+      const int y = TANK_LABEL_H + TANK_LAYER_H * layer;
       const uint16_t colour = tempColour(values[layer]);
-      sprite_tank.fillRect(0, y, 60, 41, colour);
+      sprite_tank.fillRect(0, y, TANK_W, TANK_LAYER_H, colour);
       if (layer == 0 || layer == 3) {   // only the top and bottom temperatures are printed
          snprintf(buf, sizeof buf, "%.1f", values[layer]);
          sprite_tank.setTextColor(TFT_WHITE, colour);
@@ -469,7 +480,7 @@ static void HotWater() {
    // if (latest_data.plug_heater == 1)
    //    sprite_tank.pushImage(15, 70, icon_plug_width, icon_plug_height, icon_plug_img);
 
-   if (source_stale[SRC_TANK]) drawStaleMark(sprite_tank, 23, 97);
+   if (source_stale[SRC_TANK]) drawStaleMark(sprite_tank, 23, TANK_LABEL_H + 97);
    sprite_tank.pushSprite(TANK_X, TANK_Y, TFT_TRANSPARENT);
 }
 
