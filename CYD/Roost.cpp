@@ -1063,7 +1063,7 @@ static bool readTouch(int& x, int& y) {
 }
 
 // Heat pump view, opened by touching the heat pump icon: hot-water set-point buttons (OFF / 40 C /
-// 50 C) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them.
+// 45 C / 50 C / 60 C) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them.
 // Touching the graph closes the view; so does a set-point button (after publishing it).
 static void AshpGraph(int graph_x) {
    const float KW_MAX = 3.0f;
@@ -1106,16 +1106,21 @@ static void AshpView() {
    const int GRAPH_X = 70;                      // graph starts here; buttons are in 0..GRAPH_X-1
    const int BOX_X   = 4;
    const int BOX_W   = 62;
-   const int BOX_H   = 70;
-   const int BOX_GAP = 6;
+   const int BOX_H   = 42;
+   const int BOX_GAP = 4;
    struct Option { const char* label; const char* payload; float target; };
-   static const Option options[3] = {{"OFF", "0", MIDEA_OFF_TARGET_TEMP}, {"40 C", "40", 40}, {"50 C", "50", 50}};
+   static const Option options[] = {{"OFF", "0", MIDEA_OFF_TARGET_TEMP}, 
+                                    {"40 C", "40", 40}, 
+                                    {"45 C", "45", 45},
+                                    {"50 C", "50", 50}, 
+                                    {"60 C", "60", 60}};
+   const int OPTION_COUNT = sizeof options / sizeof options[0];
    auto boxY = [&](int i) { return BOX_GAP + i * (BOX_H + BOX_GAP); };
 
    tft.fillScreen(TFT_BLACK);
    AshpGraph(GRAPH_X);
    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-   for (int i = 0; i < 3; i++) {
+   for (int i = 0; i < OPTION_COUNT; i++) {
       const bool active = fabsf(latest_data.midea_target_temperature - options[i].target) < 0.5f;
       tft.drawRect(BOX_X, boxY(i), BOX_W, BOX_H, active ? TFT_GREEN : TFT_DARKGREY);
       tft.drawString(options[i].label, BOX_X + 14, boxY(i) + BOX_H / 2 - 8, 2);
@@ -1139,7 +1144,7 @@ static void AshpView() {
       int x, y;
       if (!readTouch(x, y)) continue;
       if (x >= GRAPH_X) return;                 // touch on the graph: close
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < OPTION_COUNT; i++) {
          if (x >= BOX_X && x < BOX_X + BOX_W && y >= boxY(i) && y < boxY(i) + BOX_H) {
             tft.drawRect(BOX_X, boxY(i), BOX_W, BOX_H, TFT_WHITE);
             client.publish("midea/set_temperature", options[i].payload);
