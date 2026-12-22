@@ -73,6 +73,13 @@
 #define ARROW_ANIM_MS          100      // house overview arrow animation frame period
 #define ARROW_ANIM_STEP_PX     3        // how far the dashes move each frame (pixels)
 #define ARROW_ANIM_MIN_W       100.0f   // arrows carrying less than this are drawn static (as with the arrowhead)
+#define FAN_ANIM_MS            100      // heat pump fan animation frame period
+#define FAN_RPM_MIN            50       // midea/fan_speed below this: the fan is drawn stopped
+#define FAN_RPM_MEDIUM         300      // from this speed (rpm) the fan turns at the medium rate
+#define FAN_RPM_FAST           600      // from this speed (rpm) the fan turns at the fast rate
+#define FAN_STEP_SLOW_DEG      12       // rotation per frame at each rate, degrees (the blades repeat every 90)
+#define FAN_STEP_MEDIUM_DEG    25
+#define FAN_STEP_FAST_DEG      40
 
 // Web mirror (webmirror.h): read-only web page that shows what is on the TFT
 #define WEB_MIRROR_ENABLED         1     // 0 removes the web server completely

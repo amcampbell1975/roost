@@ -203,6 +203,7 @@ static bool     data_dirty       = false;  // new data since the last redraw
 static bool     have_data        = false;  // at least one MQTT message received
 static bool     hold_active      = false;  // a touched screen is being held on display
 static bool     dashboard_on_screen = false; // the dashboard (not a graph / info screen) is what is displayed
+static float    ashp_fan_angle   = 0;      // rotation of the heat pump icon's fan blades, degrees
 static uint32_t arrow_phase      = 0;      // animation position of the flowing dashes on the house overview arrows, in pixels
 static bool     arrow_flowing    = false;  // the last house overview drawn had at least one animated arrow
 static uint32_t hold_until       = 0;
@@ -317,12 +318,34 @@ static void TadoDraw() {
    sprite_tado.pushSprite(TADO_X, TADO_Y, TFT_TRANSPARENT);
 }
 
+// The heat pump icon (icon_ashp.png) has an empty fan ring centred on pixel (22, 22), inner radius about 14.
+// The four black blades are drawn on top at the given angle (they repeat every 90 degrees).
+static void drawAshpFan(TFT_eSprite& spr, float angle_deg) {
+   const float cx = 22, cy = 22;
+   // One blade as a polygon: (radius in pixels, angle offset in radians) from the hub, turning clockwise
+   static const float blade[5][2] = {{2.5f, 0.0f}, {9.0f, -0.30f}, {11.5f, 0.15f}, {10.5f, 0.55f}, {5.5f, 0.55f}};
+   for (int k = 0; k < 4; k++) {
+      const float a = (angle_deg + 90.0f * k) * (float)M_PI / 180.0f;
+      int x[5], y[5];
+      for (int i = 0; i < 5; i++) {
+         x[i] = (int)lroundf(cx + blade[i][0] * cosf(a + blade[i][1]));
+         y[i] = (int)lroundf(cy + blade[i][0] * sinf(a + blade[i][1]));
+      }
+      spr.fillTriangle(x[0], y[0], x[1], y[1], x[2], y[2], TFT_BLACK);
+      spr.fillTriangle(x[0], y[0], x[2], y[2], x[3], y[3], TFT_BLACK);
+      spr.fillTriangle(x[0], y[0], x[3], y[3], x[4], y[4], TFT_BLACK);
+   }
+   spr.fillCircle((int)cx, (int)cy, 2, TFT_BLACK);                  // hub
+   spr.drawPixel((int)cx, (int)cy, TFT_WHITE);
+}
+
 static void Ashp_Draw(float ashp_power, float ashp_energy_today) {
    static const uint16_t colour_bar[5] = {TFT_GREENYELLOW, TFT_YELLOW, TFT_ORANGE, TFT_RED, TFT_RED};
    char buf[24];
 
    sprite_ashp.fillScreen(TFT_BLACK);
    sprite_ashp.pushImage(0, 0, icon_ashp_width, icon_ashp_height, icon_ashp_img);
+   drawAshpFan(sprite_ashp, ashp_fan_angle);
 
    {
       // const float MAX_POWER = 2000;
@@ -1728,6 +1751,31 @@ static void animateArrows(uint32_t now) {
    drawHouseOverview();                                         // sets arrow_flowing for the next frame
 }
 
+// Turn the heat pump icon's fan while midea/fan_speed says it is running: slow, medium or fast
+// (FAN_RPM_MEDIUM / FAN_RPM_FAST), stopped below FAN_RPM_MIN or when the heat pump has gone quiet. Redraws
+// the heat pump widget ~10 times a second, only while the dashboard is on screen and the fan turns (plus one
+// redraw when it stops).
+static int fanStepDegrees() {
+   if (source_stale[SRC_ASHP]) return 0;
+   const float rpm = latest_data.midea_fan_speed;
+   if (!(rpm >= FAN_RPM_MIN)) return 0;                             // also false for NaN
+   if (rpm >= FAN_RPM_FAST)   return FAN_STEP_FAST_DEG;
+   if (rpm >= FAN_RPM_MEDIUM) return FAN_STEP_MEDIUM_DEG;
+   return FAN_STEP_SLOW_DEG;
+}
+
+static void animateFan(uint32_t now) {
+   static uint32_t last_frame   = 0;
+   static bool     was_spinning = false;
+   if (!dashboard_on_screen || (now - last_frame) < FAN_ANIM_MS) return;
+   last_frame = now;
+   const int step = fanStepDegrees();
+   if (step == 0 && !was_spinning) return;
+   was_spinning   = (step != 0);
+   ashp_fan_angle = fmodf(ashp_fan_angle + step, 90.0f);
+   Ashp_Draw(latest_data.ashp_power, ashp_kwh_today);
+}
+
 static void redrawIfDue(uint32_t now) {
    if (!data_dirty) return;
    if (hold_active) {
@@ -1856,4 +1904,5 @@ void loop() {
 #endif
    redrawIfDue(millis());
    animateArrows(millis());
+   animateFan(millis());
 }
