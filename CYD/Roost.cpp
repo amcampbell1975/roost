@@ -169,6 +169,12 @@ static TadoSample tado_hist[TADO_HIST_SAMPLES];
 static int        tado_hist_count = 0;               // valid samples, newest last
 static bool       tado_temp_seen[ROOM_COUNT];        // a temperature has arrived for this room
 
+// Outside temperature history: one sample every OUTSIDE_HIST_INTERVAL_MS, in whole degrees C (the heat
+// pump only reports whole degrees, so one byte is enough). It is lost when the CYD restarts.
+#define OUTSIDE_NO_DATA INT8_MIN
+static int8_t outside_hist[OUTSIDE_HIST_SAMPLES];
+static int    outside_hist_count = 0;                // valid samples, newest last
+
 // Heat pump power estimated from the Midea current and voltage.
 static float ashpPowerKw() {
    return (latest_data.midea_current * latest_data.midea_voltage * MIDEA_POWER_SCALE) / 1000.0f;
@@ -937,6 +943,27 @@ static bool touchedTado(int x, int y) {
    return x >= TADO_X && x < TADO_X + TADO_W && y >= TADO_Y && y < TADO_Y + TADO_H;
 }
 
+// True if a touch is on the outside temperature widget (thermometer and value).
+static bool touchedOutside(int x, int y) {
+   return x >= OUTSIDE_X && x < OUTSIDE_X + OUTSIDE_W && y >= OUTSIDE_Y && y < OUTSIDE_Y + OUTSIDE_H;
+}
+
+// Take one outside temperature sample every OUTSIDE_HIST_INTERVAL_MS.
+static void updateOutsideHistory(uint32_t now) {
+   static uint32_t last_ms = 0;
+   static bool     started = false;
+   if (started && (now - last_ms) < OUTSIDE_HIST_INTERVAL_MS) return;
+   started = true;
+   last_ms = now;
+
+   if (outside_hist_count == OUTSIDE_HIST_SAMPLES)
+      memmove(&outside_hist[0], &outside_hist[1], OUTSIDE_HIST_SAMPLES - 1);
+   else
+      outside_hist_count++;
+   outside_hist[outside_hist_count - 1] = isnan(latest_data.outside_temp)
+         ? (int8_t)OUTSIDE_NO_DATA : (int8_t)constrain((int)lroundf(latest_data.outside_temp), -100, 100);
+}
+
 // Take one Tado history sample every TADO_HIST_INTERVAL_MS.
 static void updateTadoHistory(uint32_t now) {
    static uint32_t last_ms = 0;
@@ -1049,6 +1076,88 @@ static void TadoGraph() {
       snprintf(label, sizeof label, "-%dh", h);
       const int x = hoursX(h);
       tft.drawString(label, h == 12 ? x + 1 : x - 9, PLOT_Y + PLOT_H - 10, 1);
+   }
+}
+
+// Outside temperature over the last 24 hours (newest at the right), on an auto-ranged scale in multiples
+// of OUTSIDE_GRAPH_STEP_C. The line takes the thermometer's colour for each temperature.
+static void OutsideGraph() {
+   const int GX     = 26;                       // graph starts here; temperature labels are to the left
+   const int GW     = SCREEN_W - GX;            // 294 px = 24 hours
+   const int PLOT_Y = 16;                       // the heading is above
+   const int PLOT_H = 200;                      // hour labels are below
+   const int N      = OUTSIDE_HIST_SAMPLES;
+   char label[64];
+
+   // Range of the stored temperatures (and of the current one), widened to multiples of the step.
+   const int STEP = OUTSIDE_GRAPH_STEP_C;
+   int t_min = 1000, t_max = -1000;
+   for (int i = 0; i < outside_hist_count; i++) {
+      if (outside_hist[i] == OUTSIDE_NO_DATA) continue;
+      if (outside_hist[i] < t_min) t_min = outside_hist[i];
+      if (outside_hist[i] > t_max) t_max = outside_hist[i];
+   }
+   if (!isnan(latest_data.outside_temp)) {
+      const int now_t = (int)lroundf(latest_data.outside_temp);
+      if (now_t < t_min) t_min = now_t;
+      if (now_t > t_max) t_max = now_t;
+   }
+   int scale_lo = 0, scale_hi = 2 * STEP;                      // used while there is no data
+   if (t_min <= t_max) {
+      scale_lo = (int)floorf((float)t_min / STEP) * STEP;
+      scale_hi = (int)ceilf((float)t_max / STEP) * STEP;
+      if (scale_hi <= scale_lo) scale_hi = scale_lo + STEP;
+   }
+
+   auto slotX = [&](int k) { return GX + (k * (GW - 1)) / (N - 1); };    // 0 = oldest slot, N-1 = newest
+   auto tempY = [&](float c) { return PLOT_Y + mapClip(c, (float)scale_lo, (float)scale_hi, PLOT_H, 0); };
+   auto hoursX = [&](int h) { return GX + GW - 1 - (int)(h * (GW - 1) / 24.0f); };   // x of "h hours ago"
+
+   // Heading: the current value and the range over the stored period
+   tft.setTextDatum(TL_DATUM);
+   tft.setTextColor(TFT_WHITE, TFT_BLACK, false);
+   if (t_min <= t_max) {
+      if (isnan(latest_data.outside_temp))
+         snprintf(label, sizeof label, "Outside 24 h:  min %dC  max %dC", t_min, t_max);
+      else
+         snprintf(label, sizeof label, "Outside 24 h:  now %dC  min %dC  max %dC",
+                  (int)lroundf(latest_data.outside_temp), t_min, t_max);
+   } else {
+      snprintf(label, sizeof label, "Outside 24 h:  no data yet");
+   }
+   tft.drawString(label, 2, 3, 1);
+
+   // Grid: horizontal at every step, vertical every hour (brighter every 6 hours)
+   for (int c = scale_lo; c <= scale_hi; c += STEP)
+      tft.drawFastHLine(GX, tempY((float)c), GW, c == scale_lo ? TFT_WHITE : TFT_DARKGREY);
+   for (int h = 0; h <= 24; h++)
+      vline(hoursX(h), PLOT_Y, PLOT_H + 1, h % 6 == 0 ? TFT_DARKGREY : 0x2104);   // 0x2104: very dark grey
+
+   // Line, two pixels thick, in the thermometer colour of the newer end of each segment
+   const int first_slot = N - outside_hist_count;
+   int px = -1, py = -1;
+   for (int i = 0; i < outside_hist_count; i++) {
+      if (outside_hist[i] == OUTSIDE_NO_DATA) { px = -1; continue; }
+      const int x = slotX(first_slot + i);
+      const int y = tempY((float)outside_hist[i]);
+      const uint16_t col = outsideColour((float)outside_hist[i]);
+      if (px >= 0) { tft.drawLine(px, py, x, y, col); tft.drawLine(px, py + 1, x, y + 1, col); }
+      else           tft.fillRect(x, y, 2, 2, col);
+      px = x; py = y;
+   }
+   if (px >= 0) tft.fillCircle(px, py, 3, TFT_WHITE);          // newest sample
+
+   // Axis labels last so they stay readable
+   tft.setTextColor(TFT_WHITE, TFT_BLACK, false);
+   for (int c = scale_lo; c <= scale_hi; c += STEP) {
+      const int y = tempY((float)c);
+      snprintf(label, sizeof label, "%dC", c);
+      tft.drawString(label, 2, c == scale_hi ? y : (c == scale_lo ? y - 8 : y - 4), 1);
+   }
+   for (int h = 6; h <= 24; h += 6) {
+      snprintf(label, sizeof label, "-%dh", h);
+      const int x = hoursX(h);
+      tft.drawString(label, h == 24 ? x + 1 : x - 9, PLOT_Y + PLOT_H + 4, 1);
    }
 }
 
@@ -1246,6 +1355,8 @@ static void handleTouch(uint32_t now) {
       AnkerGraph();
    } else if (touchedTado(x, y)) {            // before the x < 50 test: the grid extends into that strip
       TadoGraph();
+   } else if (touchedOutside(x, y)) {         // before the HotGraph test: that covers x >= 280
+      OutsideGraph();
    } else if (y < 50) {
       InfoScreen();
    } else if (x < 50) {
@@ -1733,6 +1844,7 @@ void loop() {
    updateAshpEnergy(now);
    updateSolarEnergy(now);
    updateTadoHistory(now);
+   updateOutsideHistory(now);
    updateStaleness(now);
    maintainConnections(now);
    client.loop();

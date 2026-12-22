@@ -60,6 +60,9 @@
 // Tado temperature history (graph opened by touching the Tado grid)
 #define TADO_HIST_SAMPLES      144       // samples kept per room
 #define TADO_HIST_INTERVAL_MS  300000    // one sample every 5 minutes: 144 x 5 min = 12 hours
+#define OUTSIDE_HIST_SAMPLES      96         // outside temperature history: 1 byte per sample, 96 bytes in all
+#define OUTSIDE_HIST_INTERVAL_MS  900000     // one sample every 15 minutes: 96 x 15 min = 24 hours
+#define OUTSIDE_GRAPH_STEP_C      5          // the graph's auto range is widened to multiples of this (and grid lines are drawn at it)
 #define TADO_GRAPH_STEP_C      5         // the graph scale runs between multiples of this (auto range)
 #define TADO_GRAPH_MIN_C       10        // scale used until there is any data
 #define TADO_GRAPH_MAX_C       30
