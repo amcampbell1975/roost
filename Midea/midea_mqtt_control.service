@@ -1,0 +1,21 @@
+# sudo cp midea_mqtt_control.service /etc/systemd/system/
+# sudo systemctl daemon-reload
+# sudo systemctl enable --now midea_mqtt_control.service
+# sudo systemctl restart midea_mqtt_control.service
+# sudo journalctl -u midea_mqtt_control.service -f
+
+[Unit]
+Description=Midea heat pump Modbus to MQTT control (timer schedule)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/campbell/roost/Midea
+ExecStart=/usr/bin/python3 -u modbus_timer_mqtt_control.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

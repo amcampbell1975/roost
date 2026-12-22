@@ -178,6 +178,17 @@ EXTRA_REGISTERS = [
 ]
 extra_register_failed = set()
 
+# Whole-number status registers (published as the raw integer, not divided by 100). Each is read on its own, so a
+# register the heat pump rejects is skipped without affecting the others. Meanings are from published register lists
+# and are NOT confirmed for this unit; watch midea/actual_mode while the heat pump heats the tank and then the house
+# to find out which value means hot water.
+STATUS_REGISTERS = [
+    (100, "midea/compressor_frequency_hz"),  # compressor frequency, Hz (0 = compressor stopped)
+    (101, "midea/actual_mode"),              # actual operating mode: 0 off, 2 cooling, 3 heating, DHW value unknown
+    (124, "midea/fault_code"),               # fault / protection code (0 = none)
+    (128, "midea/status_bits"),              # status bit field (compressor, pump, defrost etc, unconfirmed)
+]
+
 # Cumulative energy counters, registers 143-177. Energies are 32 bit values stored as two 16 bit registers (first
 # register = high word, second = low word). Units: kWh x1 on R32 units, kWh x100 on R290 units, so set ENERGY_SCALE
 # to 1.0 (R32) or 0.01 (R290). Efficiency values are x100. As with the registers above, the layout is taken from
@@ -248,6 +259,19 @@ def read_extra_registers():
     return result
 
 
+def read_status_registers():
+    """Return {topic: integer} for the STATUS_REGISTERS that could be read. Caller holds modbus_lock."""
+    result = {}
+    for register, topic in STATUS_REGISTERS:
+        try:
+            result[topic] = instrument.read_register(register, 0)
+        except Exception as e:
+            if register not in extra_register_failed:
+                extra_register_failed.add(register)
+                logger.info("register %d (%s) not read: %s" %(register, topic, e))
+    return result
+
+
 import time
 logger.info("Waiting 30 seconds before starting")
 
@@ -300,6 +324,7 @@ while True:
 
    with modbus_lock:
       extra_values = read_extra_registers()
+      status_values = read_status_registers()
       energy_words = read_energy_block()
 
    logger.info("midea/current %d"                           %read_current)
@@ -348,6 +373,11 @@ while True:
       if topic in extra_values:
          logger.info("%s %.2f %s (register %d)" %(topic, extra_values[topic], unit, register))
          client.publish(topic, "%.2f" %extra_values[topic])
+
+   for register, topic in STATUS_REGISTERS:
+      if topic in status_values:
+         logger.info("%s %d (register %d)" %(topic, status_values[topic], register))
+         client.publish(topic, str(status_values[topic]))
 
    for topic, text in energy_messages(energy_words):
       if not topic.startswith("midea/raw/"):      # keep the raw words out of the (small, rotating) log file
