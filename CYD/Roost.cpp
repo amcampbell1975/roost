@@ -34,6 +34,7 @@
 #include "src/generated/icon_battery.h"
 #include "src/generated/icon_anker.h"
 #include "src/generated/icon_house.h"
+#include "src/generated/icon_thermometer.h"
 
 // #include "src/generated/icon_" //
 
@@ -56,6 +57,7 @@ static TFT_eSprite sprite_energy   = TFT_eSprite(&tft);
 static TFT_eSprite sprite_tado     = TFT_eSprite(&tft);
 static TFT_eSprite sprite_battery  = TFT_eSprite(&tft);
 static TFT_eSprite sprite_immersion= TFT_eSprite(&tft);
+static TFT_eSprite sprite_outside  = TFT_eSprite(&tft);
 
 // Tado rooms: the device name used in the MQTT topic (tado/<device>/...) and the short label drawn
 // on the grid. Order matters (it is the index into the tado_* arrays and the position on the grid).
@@ -97,6 +99,7 @@ struct LatestData {
    float midea_power_mode = 0;
    float midea_fan_speed = 0;
    float midea_target_temperature = 0;
+   float outside_temp = NAN;          // midea/t4, the heat pump's outside air sensor; NAN until the first message
    bool  midea_timer_mode = false;   // hot water timer mode (midea/mode = "timer"); false = manual
    float solaredge_power = 0;
    float anker_power = 0;
@@ -437,6 +440,41 @@ static void Energy(float energy) {
 }
 #endif
 
+// Colour of the thermometer for the outside temperature: blue when freezing, then through green and
+// yellow to orange and red.
+static uint16_t outsideColour(float t) {
+   static const uint8_t rgb[6][3] = {{  0, 170, 255},   // <= 0 C  freezing
+                                     { 90, 150, 255},   // < 8
+                                     {145, 255,   0},   // < 16
+                                     {252, 207,  47},   // < 22
+                                     {255, 138,   0},   // < 28
+                                     {255,   0,   0}};  // hotter
+   int band = 5;
+   if      (t <= 0)  band = 0;
+   else if (t <  8)  band = 1;
+   else if (t < 16)  band = 2;
+   else if (t < 22)  band = 3;
+   else if (t < 28)  band = 4;
+   return tft.color565(rgb[band][0], rgb[band][1], rgb[band][2]);
+}
+
+// Outside temperature: a thermometer icon coloured by the temperature, and the value beside it.
+static void OutsideDraw() {
+   char buf[12];
+   sprite_outside.fillScreen(TFT_BLACK);
+   const bool known = !isnan(latest_data.outside_temp);
+   drawTintedIcon(sprite_outside, 0, 1, icon_thermometer_width, icon_thermometer_height, icon_thermometer_img,
+                  known ? outsideColour(latest_data.outside_temp) : TFT_DARKGREY);
+   if (known) snprintf(buf, sizeof buf, "%d", (int)lroundf(latest_data.outside_temp));
+   else       snprintf(buf, sizeof buf, "--");
+   sprite_outside.setTextColor(TFT_WHITE, TFT_BLACK);
+   const int x = icon_thermometer_width + 3;
+   sprite_outside.drawString(buf, x, 7, 4);
+   sprite_outside.drawString("C", x + sprite_outside.textWidth(buf, 4) + 2, 9, 2);
+   if (source_stale[SRC_ASHP]) drawStaleMark(sprite_outside, OUTSIDE_W - 14, 0);   // same source as the heat pump
+   sprite_outside.pushSprite(OUTSIDE_X, OUTSIDE_Y, TFT_TRANSPARENT);
+}
+
 static void HotWater() {
    const float values[4] = {
       latest_data.hot_water_tank_top,
@@ -691,6 +729,7 @@ static void drawDashboard() {
    Ashp_Draw(latest_data.ashp_power, ashp_kwh_today);
    Battery_Draw(latest_data.anker_power/1000.0, (latest_data.anker_energy/100.0) * 5.0f); // convert to KWh
    ImmersionDraw();
+   OutsideDraw();
 }
 
 /////////////////////////////////////
@@ -1315,6 +1354,11 @@ static void onPlug1(const uint8_t* data, unsigned int len, float value) {
 static void onMideaMode(const uint8_t* data, unsigned int len, float value) {
    latest_data.midea_timer_mode = (len >= 5 && memcmp(data, "timer", 5) == 0);
 }
+// midea/t4 is the outside air temperature in whole degrees C. The control script publishes the raw
+// 16 bit register, so a temperature below zero arrives as 65536 minus the value: undo that here.
+static void onOutsideTemp(const uint8_t* data, unsigned int len, float value) {
+   latest_data.outside_temp = (value > 32767.0f) ? value - 65536.0f : value;
+}
 static void onImmersionPower(const uint8_t* data, unsigned int len, float value) {
    latest_data.immersion_power = value;
    latest_data.immersion_on = value > 0 ? 1 : 0;
@@ -1390,6 +1434,7 @@ static const Binding BINDINGS[] = {
    {"midea/power_mode",             &latest_data.midea_power_mode,        1,  NULL,            NULL, SRC_NONE},
    {"midea/fan_speed",              &latest_data.midea_fan_speed,         1,  NULL,            NULL, SRC_NONE},
    {"midea/target_temperature",     &latest_data.midea_target_temperature,1,  NULL,            NULL, SRC_NONE},
+   {"midea/t4",                     NULL,                                 1,  NULL,            onOutsideTemp, SRC_NONE},
    {"midea/mode",                   NULL,                                 1,  NULL,            onMideaMode, SRC_NONE},
    {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge, SRC_SOLAR},
    {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},
@@ -1638,6 +1683,7 @@ void setup() {
    createSprite(sprite_tado,    TADO_W,    TADO_H,    "tado");
    createSprite(sprite_battery, BATTERY_W, BATTERY_H, "battery");
    createSprite(sprite_immersion,IMMERSION_W, IMMERSION_H, "immersion");
+   createSprite(sprite_outside, OUTSIDE_W, OUTSIDE_H, "outside");
 
    // Touch screen
    mySpi.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);

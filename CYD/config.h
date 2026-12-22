@@ -80,6 +80,10 @@
 #define IMMERSION_Y  161
 #define IMMERSION_W  70  
 #define IMMERSION_H  53
+#define OUTSIDE_X    250     // outside temperature (thermometer icon + value), below the hot water tank
+#define OUTSIDE_Y    200
+#define OUTSIDE_W    70
+#define OUTSIDE_H    40
 #define IMMERSION_MAX_POWER_W 1200.0f   // immersion element rating: the heater icon turns red at this power
 
 
