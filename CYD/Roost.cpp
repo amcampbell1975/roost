@@ -441,20 +441,21 @@ static void Energy(float energy) {
 #endif
 
 // Colour of the thermometer for the outside temperature: blue when freezing, then through green and
-// yellow to orange and red.
+// yellow to orange and red (the colours are listed below, with the temperature each one covers).
 static uint16_t outsideColour(float t) {
-   static const uint8_t rgb[6][3] = {{  0, 170, 255},   // <= 0 C  freezing
-                                     { 90, 150, 255},   // < 8
-                                     {145, 255,   0},   // < 16
-                                     {252, 207,  47},   // < 22
-                                     {255, 138,   0},   // < 28
-                                     {255,   0,   0}};  // hotter
+   static const uint8_t rgb[6][3] = {{  0, 170, 255},   // bright cyan blue: 
+                                     { 90, 150, 255},   // light blue:
+                                     {145, 255,   0},   // lime green:       
+                                     {252, 207,  47},   // yellow:           
+                                     {255, 138,   0},   // orange:           
+                                     {255,   0,   0}};  // red:              
    int band = 5;
-   if      (t <= 0)  band = 0;
-   else if (t <  8)  band = 1;
-   else if (t < 16)  band = 2;
-   else if (t < 22)  band = 3;
-   else if (t < 28)  band = 4;
+   if      (t <= 4)  band = 0;      // freezing
+   else if (t < 10)  band = 1;      // cold
+   else if (t < 16)  band = 2;      // mild
+   else if (t < 22)  band = 3;      // warm
+   else if (t < 28)  band = 4;      // hot 
+                                    // very hot
    return tft.color565(rgb[band][0], rgb[band][1], rgb[band][2]);
 }
 
