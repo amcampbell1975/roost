@@ -34,9 +34,9 @@
 #define ASHP_Y    5       // sits 15 px higher than before to make room for the energy line (ends where the battery starts)
 #define ASHP_W    70
 #define ASHP_H    78
-#define ASHP_ENERGY_MAX_GAP_MS 300000  // stop counting energy if midea/current has not been received for this long
+#define ASHP_ENERGY_MAX_GAP_MS (300*1000) // stop counting energy if midea/current has not been received for this long
 #define ASHP_ENERGY_SAVE_MS    ((60*60) * 1000 )  // (60sec * 60 min* 1000ms =1 hour)  save the day's energy total to flash at most this often
-#define SOLAR_ENERGY_MAX_GAP_MS 120000 // stop counting solar energy if no solaredge message has arrived for this long (it publishes every 10 s)
+#define SOLAR_ENERGY_MAX_GAP_MS (120*1000) // stop counting solar energy if no solaredge message has arrived for this long (it publishes every 10 s)
 #define SOLAR_ENERGY_SAVE_MS   ASHP_ENERGY_SAVE_MS   // save the day's solar total to flash at most this often
 #define ENERGY_X  0
 #define ENERGY_Y  200
@@ -59,9 +59,9 @@
 
 // Tado temperature history (graph opened by touching the Tado grid)
 #define TADO_HIST_SAMPLES      144       // samples kept per room
-#define TADO_HIST_INTERVAL_MS  300000    // one sample every 5 minutes: 144 x 5 min = 12 hours
+#define TADO_HIST_INTERVAL_MS  (300*1000) // one sample every 5 minutes: 144 x 5 min = 12 hours
 #define OUTSIDE_HIST_SAMPLES      96         // outside temperature history: 1 byte per sample, 96 bytes in all
-#define OUTSIDE_HIST_INTERVAL_MS  900000     // one sample every 15 minutes: 96 x 15 min = 24 hours
+#define OUTSIDE_HIST_INTERVAL_MS  (900*1000) // one sample every 15 minutes: 96 x 15 min = 24 hours
 #define OUTSIDE_GRAPH_STEP_C      5          // the graph's auto range is widened to multiples of this (and grid lines are drawn at it)
 #define TADO_GRAPH_STEP_C      5         // the graph scale runs between multiples of this (auto range)
 #define TADO_GRAPH_MIN_C       10        // scale used until there is any data
@@ -119,13 +119,13 @@
 /////////////////////////////////////
 // Timing (milliseconds)
 /////////////////////////////////////
-#define REDRAW_MIN_INTERVAL_MS  10000   // at most one dashboard redraw per this period
-#define TOUCH_HOLD_MS           20000   // keep a touched screen up this long
+#define REDRAW_MIN_INTERVAL_MS  (10*1000) // at most one dashboard redraw per this period
+#define TOUCH_HOLD_MS           (20*1000) // keep a touched screen up this long
 #define TOUCH_RELEASE_MS          100   // debounce: finger must be up this long
-#define CHICKEN_FLASH_PERIOD_MS  2000   // backlight toggle period at chicken bedtime
-#define ASHP_VIEW_TIMEOUT_MS    20000   // heat pump graph / set-point view closes itself after this
-#define WIFI_CONNECT_TIMEOUT_MS 30000
-#define MQTT_RETRY_MS            5000
+#define CHICKEN_FLASH_PERIOD_MS  (2*1000) // backlight toggle period at chicken bedtime
+#define ASHP_VIEW_TIMEOUT_MS    (20*1000) // heat pump graph / set-point view closes itself after this
+#define WIFI_CONNECT_TIMEOUT_MS (30*1000)
+#define MQTT_RETRY_MS            (5*1000)
 
 /////////////////////////////////////
 // Over-the-air updates (ArduinoOTA, LAN only)
