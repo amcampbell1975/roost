@@ -12,7 +12,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/campbell/roost/Midea
+WorkingDirectory=/home/campbell/midea
 ExecStart=/usr/bin/python3 -u modbus_timer_mqtt_control.py
 Restart=always
 RestartSec=30
