@@ -180,6 +180,15 @@ static float ashpPowerKw() {
 
 // Heat pump energy used today: the estimated power (ashpPowerKw) integrated over time. It resets at
 // local midnight and is saved to flash now and then, so a reboot does not lose the day's total.
+// Heat pump power and energy today split by what the unit is doing, from bits 2 and 4 of midea/power_mode:
+// 4 = hot water, 2 = space heating, 6 = both bits set (the power cannot be split, so it is kept as its own line).
+// Neither bit set (standby / off) is not counted. Shown on the info screen only.
+enum { SPLIT_HW, SPLIT_HEAT, SPLIT_BOTH, SPLIT_COUNT };
+static float       ashp_split_kwh[SPLIT_COUNT] = {0, 0, 0};
+static int         ashp_split_day      = -1;      // local day (year * 1000 + day of year) the totals belong to
+static float       ashp_split_kw       = 0;       // current power in the active category (0 in the others)
+static int         ashp_split_active   = -1;      // SPLIT_* category the heat pump is in now, -1 = none
+
 static float       ashp_kwh_today      = 0;
 static int         ashp_kwh_day        = -1;      // local day (year * 1000 + day of year) the total belongs to
 static bool        ashp_have_data      = false;   // a midea/current message has arrived
@@ -1241,6 +1250,16 @@ static void InfoScreen() {
       tft.drawNumber(values[k], 40 * (k + 1), 210);
    }
    tft.drawString(String(OTA_HOSTNAME) + "  " + FW_BUILD, 20, 228);
+
+   // Heat pump power now and energy today by activity, in the free column on the right.
+   // "*" marks the category the heat pump is in at the moment. Fixed width so old text is overwritten.
+   const char* const split_names[SPLIT_COUNT] = {"HW  ", "Heat", "Both"};
+   for (int k = 0; k < SPLIT_COUNT; k++) {
+      char buf[24];
+      snprintf(buf, sizeof buf, "%s%c%4.2fkW %4.1fkWh", split_names[k], (ashp_split_active == k) ? '*' : ' ',
+               (ashp_split_active == k) ? ashp_split_kw : 0.0f, ashp_split_kwh[k]);
+      tft.drawString(buf, 212, 90 + 20 * k);
+   }
 }
 
 /////////////////////////////////////
@@ -1454,6 +1473,59 @@ static void updateAshpEnergy(uint32_t now) {
       saved_kwh = ashp_kwh_today;
       prefs.putFloat("ashp_kwh", ashp_kwh_today);
       prefs.putInt("ashp_day", ashp_kwh_day);
+   }
+}
+
+// Which category the heat pump is in, from the power_mode bits (see ashp_split_kwh). -1 = neither bit set.
+static int ashpSplitCategory() {
+   const int mode = (int)latest_data.midea_power_mode;
+   const bool hw   = (mode & 4) != 0;
+   const bool heat = (mode & 2) != 0;
+   if (hw && heat) return SPLIT_BOTH;
+   if (hw)         return SPLIT_HW;
+   if (heat)       return SPLIT_HEAT;
+   return -1;
+}
+
+// Once a second: add the heat pump energy since the last call to the category it is in (hot water, heating
+// or both), and start a new day at local midnight. Same power estimate and safety limits as updateAshpEnergy.
+static void updateAshpSplitEnergy(uint32_t now) {
+   static uint32_t last_tick = 0;
+   static uint32_t last_save = 0;
+   static bool     need_save = false;
+   static int      saved_day = -1;                                // the day the flash copy belongs to
+   const uint32_t  dt_ms     = now - last_tick;
+   if (dt_ms < 1000) return;
+   last_tick = now;
+
+   struct tm t;
+   if (!getLocalTime(&t, 0)) return;                              // clock not set yet
+   const int day = (t.tm_year + 1900) * 1000 + t.tm_yday;
+   if (day != ashp_split_day) {                                   // new day (or first run after boot)
+      if (ashp_split_day != -1)                                   // -1: keep the totals loaded from flash
+         for (int k = 0; k < SPLIT_COUNT; k++) ashp_split_kwh[k] = 0;
+      ashp_split_day = day;
+      need_save = true;
+   }
+
+   const float kw  = ashpPowerKw();
+   const int   cat = ashpSplitCategory();
+   const bool  fresh = ashp_have_data && (now - ashp_last_update_ms) < ASHP_ENERGY_MAX_GAP_MS;
+   ashp_split_active = (fresh && cat >= 0) ? cat : -1;
+   ashp_split_kw     = (ashp_split_active >= 0 && kw > 0 && kw < 20) ? kw : 0;
+   if (ashp_split_kw > 0) {
+      ashp_split_kwh[ashp_split_active] += ashp_split_kw * (float)dt_ms / 3600000.0f;   // kW x ms -> kWh
+      need_save = true;
+   }
+
+   if (need_save && (last_save == 0 || now - last_save >= ASHP_ENERGY_SAVE_MS || ashp_split_day != saved_day)) {
+      last_save = now;
+      need_save = false;
+      prefs.putFloat("split_hw_kwh",   ashp_split_kwh[SPLIT_HW]);
+      prefs.putFloat("split_ht_kwh",   ashp_split_kwh[SPLIT_HEAT]);
+      prefs.putFloat("split_both_kwh", ashp_split_kwh[SPLIT_BOTH]);
+      prefs.putInt("split_day", ashp_split_day);
+      saved_day = ashp_split_day;
    }
 }
 
@@ -1922,6 +1994,10 @@ void setup() {
    solar_kwh_day   = prefs.getInt("solar_day", -1);
    grid_kwh_today  = prefs.getFloat("grid_kwh", 0);
    grid_kwh_day    = prefs.getInt("grid_day", -1);
+   ashp_split_kwh[SPLIT_HW]   = prefs.getFloat("split_hw_kwh", 0);
+   ashp_split_kwh[SPLIT_HEAT] = prefs.getFloat("split_ht_kwh", 0);
+   ashp_split_kwh[SPLIT_BOTH] = prefs.getFloat("split_both_kwh", 0);
+   ashp_split_day             = prefs.getInt("split_day", -1);
 
    connectWifi();
 #if OTA_ENABLED
@@ -1943,6 +2019,7 @@ void loop() {
    chickenFlash(now);
    updateAshpEnergy(now);
    updateGridEnergy(now);
+   updateAshpSplitEnergy(now);
    updateSolarEnergy(now);
    updateTadoHistory(now);
    updateOutsideHistory(now);
