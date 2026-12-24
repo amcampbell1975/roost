@@ -5,6 +5,7 @@ import sys
 import logging
 from logging.handlers import RotatingFileHandler
 import time
+import json
 import SCR
 import paho.mqtt.client as mqtt #sudo apt install python3-paho-mqtt
 
@@ -12,6 +13,19 @@ import paho.mqtt.client as mqtt #sudo apt install python3-paho-mqtt
 TARGET=-50
 LOAD=1100
 Kp=0.5
+
+# Only heat the tank with spare power while the Anker battery is full, so that battery energy is kept for the
+# heat pump instead of being drained into the immersion heater. The state of charge (%) comes from the
+# anker/battery/curr/battery_soc topic. The heater starts at BATTERY_FULL_PERCENT and stops again below
+# BATTERY_STOP_PERCENT (a lower value stops it flip-flopping around the threshold; set both to 99 for no gap).
+BATTERY_SOC_TOPIC    = "anker/battery/curr/battery_soc"
+
+# Grid power comes straight from the Tasmota mains energy monitor (roost.py is no longer needed). The payload is
+# JSON such as {"Time":"...","PowerMonitor": 2807.96, ...}: PowerMonitor is in W, positive = import, negative = export.
+GRID_POWER_TOPIC     = "tele/tasmota_FE4918/SENSOR"
+BATTERY_FULL_PERCENT = 99
+BATTERY_STOP_PERCENT = 97
+BATTERY_SOC_MAX_AGE  = 600     # seconds. With no battery reading for this long the heater stays off.
 ############################
 
 
@@ -28,6 +42,28 @@ logger.setLevel(logging.DEBUG)
 import time
 time.sleep(30)
 
+battery_soc       = None    # last state of charge received (%), None until one arrives
+battery_soc_time  = 0       # time.time() it arrived
+battery_allows    = False   # True while the battery is full enough for the heater to run
+
+
+def update_battery_allows():
+    """Decide whether the heater may run: on at BATTERY_FULL_PERCENT, off below BATTERY_STOP_PERCENT, and off
+    whenever the battery state of charge is unknown or out of date (safe default)."""
+    global battery_allows
+    if battery_soc is None or (time.time() - battery_soc_time) > BATTERY_SOC_MAX_AGE:
+        allowed = False
+    elif battery_soc >= BATTERY_FULL_PERCENT:
+        allowed = True
+    elif battery_soc < BATTERY_STOP_PERCENT:
+        allowed = False
+    else:
+        allowed = battery_allows       # between the two limits: keep the current state
+    if allowed != battery_allows:
+        logger.info("Battery %s (soc=%s): heater %s" %("full enough" if allowed else "not full", battery_soc,
+                                                      "allowed" if allowed else "blocked"))
+    battery_allows = allowed
+
 
 # The callback for when the client receives a CONNACK response from the server.
 def on_connect(client, userdata, flags, rc):
@@ -35,17 +71,32 @@ def on_connect(client, userdata, flags, rc):
 
     # Subscribing in on_connect() means that if we lose the connection and
     # reconnect then subscriptions will be renewed.
-    client.subscribe("roost/power")
+    client.subscribe(GRID_POWER_TOPIC)
+    client.subscribe(BATTERY_SOC_TOPIC)
    
 
 
 # The callback for when a PUBLISH message is received from the server.
 def on_message(client, userdata, msg):
-    global scr
+    global scr, battery_soc, battery_soc_time
     print(msg.topic+" "+str(msg.payload))
-    p=str(msg.payload)
-    p=p[2:-1] # skip the first 2 and last chars b'1.234'
-    power=float(p)
+
+    if msg.topic == BATTERY_SOC_TOPIC:
+        try:
+            battery_soc      = float(msg.payload.decode("utf-8"))
+            battery_soc_time = time.time()
+        except ValueError:
+            logger.info("Bad battery soc message: %s" %(msg.payload))
+        update_battery_allows()
+        return                       # the heater is adjusted when the next grid power message arrives
+
+    if msg.topic != GRID_POWER_TOPIC:
+        return
+    try:
+        power=float(json.loads(msg.payload.decode("utf-8"))["PowerMonitor"])
+    except (ValueError, KeyError, TypeError):
+        logger.info("Bad grid power message: %s" %(msg.payload))
+        return                       # leave the heater as it is until a good reading arrives
     
     delta_power= TARGET - power	  # scr.load_power
 
@@ -54,8 +105,13 @@ def on_message(client, userdata, msg):
     logger.info("The Target power     = %f" %(TARGET))
     logger.info("The scr.load_power   = %f" %(scr.load_power))
     logger.info("The delta_power      = %f" %(delta_power))
+    logger.info("Battery soc          = %s  heater allowed = %s" %(battery_soc, battery_allows))
 
-    scr.load_power += delta_power*Kp
+    update_battery_allows()
+    if battery_allows:
+        scr.load_power += delta_power*Kp
+    else:
+        scr.load_power = 0           # battery not full: heater off, and the controller does not wind up
     if scr.load_power<0 :
         scr.load_power=0
     if scr.load_power>LOAD :
