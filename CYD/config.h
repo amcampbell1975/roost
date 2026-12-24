@@ -38,6 +38,8 @@
 #define ASHP_ENERGY_SAVE_MS    ((60*60) * 1000 )  // (60sec * 60 min* 1000ms =1 hour)  save the day's energy total to flash at most this often
 #define SOLAR_ENERGY_MAX_GAP_MS (120*1000) // stop counting solar energy if no solaredge message has arrived for this long (it publishes every 10 s)
 #define SOLAR_ENERGY_SAVE_MS   ASHP_ENERGY_SAVE_MS   // save the day's solar total to flash at most this often
+#define GRID_ENERGY_MAX_GAP_MS (120*1000) // stop counting grid energy if no mains power message has arrived for this long
+#define GRID_ENERGY_SAVE_MS    ASHP_ENERGY_SAVE_MS   // save the day's grid total to flash at most this often
 #define ENERGY_X  0
 #define ENERGY_Y  200
 #define ENERGY_W  160
@@ -48,7 +50,7 @@
 #define TADO_H    70
 // "No data" warning: a red "?" is drawn on a widget when its source has been silent this long.
 // (Check how often each publisher really sends with  mosquitto_sub -v  and adjust.)
-#define STALE_GRID_MS       (120*1000)     // roost/power
+#define STALE_GRID_MS       (120*1000)     // TASMOTA_POWER_TOPIC
 #define STALE_SOLAR_MS      (300*1000)     // solaredge
 #define STALE_BATTERY_MS    (300*1000)     // anker/battery/curr/battery_power
 #define STALE_ASHP_MS       (300*1000)     // midea/current

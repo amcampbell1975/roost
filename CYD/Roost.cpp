@@ -81,7 +81,6 @@ static const Room ROOMS[ROOM_COUNT] = {
 struct LatestData {
    int   plug_heater = 1;
    float power = 0;
-   float energy = 0;
    float hot_water_tank_top = 0;
    float hot_water_tank_upper = 0;
    float hot_water_tank_lower = 0;
@@ -104,7 +103,6 @@ struct LatestData {
    float solaredge_power = 0;
    float anker_power = 0;
    float anker_energy = 0;
-   float tasmota_power = 0;   // PowerMonitor from the Tasmota energy monitor (W)
 };
 static LatestData latest_data;
 
@@ -194,6 +192,13 @@ static float       solar_kwh_today      = 0;
 static int         solar_kwh_day        = -1;     // local day (year * 1000 + day of year) the total belongs to
 static bool        solar_have_data      = false;  // a solaredge message has arrived
 static uint32_t    solar_last_update_ms = 0;      // when it last arrived
+
+// Grid energy today (net: import positive, export negative): the mains power integrated over time, the
+// same way as above. Replaces the roost/energy topic that roost.py used to publish.
+static float       grid_kwh_today      = 0;
+static int         grid_kwh_day        = -1;      // local day (year * 1000 + day of year) the total belongs to
+static bool        grid_have_data      = false;   // a mains power message has arrived
+static uint32_t    grid_last_update_ms = 0;       // when it last arrived
 
 #define WATER_COLOURS 20
 static uint16_t water_temp_colour_scale[WATER_COLOURS];
@@ -672,6 +677,7 @@ static int32_t arrowPhase(float p) {
 
 
 static void drawHouseOverview() {
+   const int GRID_Y  = 36;   // top of the grid icon in the house overview; power and today's energy go above it
    const int SOLAR_Y = 96;   // top of the sun icon in the house overview; power and today's energy go below it
 
    arrow_flowing = false;
@@ -680,9 +686,12 @@ static void drawHouseOverview() {
    sprite_power.fillScreen(TFT_BLACK);
    {
       char buf[24];
-      sprite_power.pushImage(5,  28,  icon_grid_width, icon_grid_height, icon_grid_img);
+      sprite_power.pushImage(5,  GRID_Y,  icon_grid_width, icon_grid_height, icon_grid_img);
       snprintf(buf, sizeof buf, "%.2f KW", latest_data.power/1000.0f);
       sprite_power.drawString(buf, 5, 2, 2);
+
+      snprintf(buf, sizeof buf, "%.1f KWh", grid_kwh_today);        // net energy today (negative = exported), under the power
+      sprite_power.drawString(buf, 5, 2 + 16, 2);
    }
    {
       char buf[24];
@@ -702,12 +711,12 @@ static void drawHouseOverview() {
       //Import
       const float p = latest_data.power;
       const bool enable_arrow_head = p>100; // Only show arrow head if power is significant
-      drawArrowLine(sprite_power,35      ,35    , HOUSE_X-2,HOUSE_Y+16-8,  PowerToSize(p), PowerToColour(p),enable_arrow_head, arrowPhase(p) );
+      drawArrowLine(sprite_power,35      ,GRID_Y + 7, HOUSE_X-2,HOUSE_Y+16-8,  PowerToSize(p), PowerToColour(p),enable_arrow_head, arrowPhase(p) );
    } else {
       //Export
       const float p = latest_data.power;
       const bool enable_arrow_head = fabsf(p)>100; // Only show arrow head if power is significant
-      drawArrowLine(sprite_power,HOUSE_X-2,HOUSE_Y+16-8, 35      ,35    ,  PowerToSize(p), PowerToColour(p),enable_arrow_head, arrowPhase(p) );
+      drawArrowLine(sprite_power,HOUSE_X-2,HOUSE_Y+16-8, 35      ,GRID_Y + 7,  PowerToSize(p), PowerToColour(p),enable_arrow_head, arrowPhase(p) );
    }
    {
       const float p = latest_data.solaredge_power;
@@ -753,7 +762,7 @@ static void drawDashboard() {
    drawHouseOverview();
    HotWater();
 #if SHOW_ENERGY_BAR
-   Energy(latest_data.energy);
+   Energy(grid_kwh_today);
 #endif
    TadoDraw();
    Ashp_Draw(latest_data.ashp_power, ashp_kwh_today);
@@ -1448,6 +1457,40 @@ static void updateAshpEnergy(uint32_t now) {
    }
 }
 
+// Once a second: add the net grid energy (import minus export) since the last call, and start a new day
+// at local midnight. Counted only while mains power messages keep arriving, so a dropped connection
+// does not keep adding the last value, and only when the power is plausible.
+static void updateGridEnergy(uint32_t now) {
+   static uint32_t last_tick = 0;
+   static uint32_t last_save = 0;
+   static float    saved_kwh = -1000;
+   const uint32_t  dt_ms     = now - last_tick;
+   if (dt_ms < 1000) return;
+   last_tick = now;
+
+   struct tm t;
+   if (!getLocalTime(&t, 0)) return;                              // clock not set yet
+   const int day = (t.tm_year + 1900) * 1000 + t.tm_yday;
+   if (day != grid_kwh_day) {                                     // new day (or first run after boot)
+      if (grid_kwh_day != -1) grid_kwh_today = 0;                 // -1: keep the total loaded from flash
+      grid_kwh_day = day;
+      saved_kwh = -1000;                                          // force a save below
+   }
+
+   const float kw = latest_data.power / 1000.0f;                  // positive = import, negative = export
+   if (grid_have_data && (now - grid_last_update_ms) < GRID_ENERGY_MAX_GAP_MS && fabsf(kw) < 30) {
+      grid_kwh_today += kw * (float)dt_ms / 3600000.0f;           // kW x ms -> kWh
+      data_dirty = true;                                          // let the new total reach the screen
+   }
+
+   if (fabsf(grid_kwh_today - saved_kwh) > 0.001f && (saved_kwh < -999 || now - last_save >= GRID_ENERGY_SAVE_MS)) {
+      last_save = now;
+      saved_kwh = grid_kwh_today;
+      prefs.putFloat("grid_kwh", grid_kwh_today);
+      prefs.putInt("grid_day", grid_kwh_day);
+   }
+}
+
 // Once a second: add the solar energy generated since the last call, and start a new day at local
 // midnight. Counted only while solaredge messages keep arriving (the publisher sends one every 10 s
 // in daylight and nothing when the inverter is asleep) and only when the power is plausible.
@@ -1526,11 +1569,20 @@ static void onSolarEdge(const uint8_t* data, unsigned int len, float value) {
    solar_last_update_ms = millis();
 }
 
-// Tasmota energy monitor, e.g. {"Time":"...","PowerMonitor": 2807.96 ,"Vrms": 250.27 ,"ApparentPower": 2778.74 }
+// Grid power straight from the Tasmota mains energy monitor (no roost.py needed), e.g.
+// {"Time":"...","PowerMonitor": 2807.96 ,"Vrms": 250.27 ,"ApparentPower": 2778.74 }
+// PowerMonitor is in W, positive when importing and negative when exporting. Only a message that
+// contains it counts as "heard from the grid", so a bad message never shows as fresh data.
 static void onTasmotaSensor(const uint8_t* data, unsigned int len, float value) {
    float watts;
    if (!jsonNumber(data, len, "PowerMonitor", "tasmota", watts)) return;
-   latest_data.tasmota_power = watts;
+   latest_data.power = watts;
+   pushPower(watts);
+   source_last_ms[SRC_GRID] = millis();
+   source_seen[SRC_GRID]    = true;
+   source_stale[SRC_GRID]   = false;
+   grid_have_data           = true;
+   grid_last_update_ms      = millis();
    LOGF("tasmota PowerMonitor=%.1f W\n", watts);
 }
 
@@ -1550,7 +1602,6 @@ struct Binding {
 };
 
 static const Binding BINDINGS[] = {
-   {"roost/power",                  &latest_data.power,                   1,  pushPower,       NULL, SRC_GRID},
    {"roost/plug1_on",               NULL,                                 1,  NULL,            onPlug1, SRC_NONE},
    {"roost/hot_water_tank_top",     &latest_data.hot_water_tank_top,      1,  pushTankTop,     NULL, SRC_TANK},
    {"roost/hot_water_tank_upper",   &latest_data.hot_water_tank_upper,    1,  pushTankUpper,   NULL, SRC_NONE},
@@ -1561,7 +1612,6 @@ static const Binding BINDINGS[] = {
    {"roost/immersion_power",        NULL,                                 1,  NULL,            onImmersionPower, SRC_IMMERSION},
    {"anker/battery/curr/battery_power",&latest_data.anker_power,          1,  pushAnkerPower,  NULL, SRC_BATTERY},
    {"anker/battery/curr/battery_soc",  &latest_data.anker_energy,         1,  pushAnkerSoc,    NULL, SRC_NONE},
-   {"roost/energy",                 &latest_data.energy,                  1,  NULL,            NULL, SRC_NONE},
    {"roost/ashp_power",             &latest_data.ashp_power,              1,  NULL,            NULL, SRC_NONE},
    {"roost/ashp_energy_today",      &latest_data.ashp_energy_today,       1,  NULL,            NULL, SRC_NONE},
    {"midea/current",                &latest_data.midea_current,           1,  pushAshp,        NULL, SRC_ASHP},
@@ -1572,7 +1622,7 @@ static const Binding BINDINGS[] = {
    {"midea/t4",                     NULL,                                 1,  NULL,            onOutsideTemp, SRC_NONE},
    {"midea/mode",                   NULL,                                 1,  NULL,            onMideaMode, SRC_NONE},
    {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge, SRC_SOLAR},
-   {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},
+   {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},   // grid power
 };
 static const int BINDING_COUNT = sizeof(BINDINGS) / sizeof(BINDINGS[0]);
 
@@ -1864,12 +1914,14 @@ void setup() {
       previous.bot[i] = 20;
    }
 
-   // Heat pump and solar energy totals for today survive a reboot (see updateAshpEnergy / updateSolarEnergy)
+   // Heat pump and solar energy totals for today survive a reboot (see updateAshpEnergy / updateSolarEnergy / updateGridEnergy)
    prefs.begin("roost", false);
    ashp_kwh_today = prefs.getFloat("ashp_kwh", 0);
    ashp_kwh_day   = prefs.getInt("ashp_day", -1);
    solar_kwh_today = prefs.getFloat("solar_kwh", 0);
    solar_kwh_day   = prefs.getInt("solar_day", -1);
+   grid_kwh_today  = prefs.getFloat("grid_kwh", 0);
+   grid_kwh_day    = prefs.getInt("grid_day", -1);
 
    connectWifi();
 #if OTA_ENABLED
@@ -1890,6 +1942,7 @@ void loop() {
    handleTouch(now);
    chickenFlash(now);
    updateAshpEnergy(now);
+   updateGridEnergy(now);
    updateSolarEnergy(now);
    updateTadoHistory(now);
    updateOutsideHistory(now);
