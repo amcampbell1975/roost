@@ -154,6 +154,11 @@ struct Series {
 static Series anker_power_hist;    // W, + = discharging, - = charging
 static Series anker_soc_hist;      // charge level, %
 static Series ashp_power_hist;     // heat pump electrical power, kW
+// What the heat pump was doing for each ashp_power_hist sample: 0 = neither bit set, else SPLIT_* + 1
+// (see ashpSplitCategory). Same length and shifted together with ashp_power_hist, so the graph can colour
+// each bar by activity.
+static uint8_t ashp_cat_hist[HISTORY_LEN];
+static int ashpSplitCategory();
 
 // Tado history: every TADO_HIST_INTERVAL_MS the room temperatures and radiator on/off states are
 // stored (temperature in tenths of a degree, 20 bytes per sample, about 2.9 KB in all).
@@ -1275,7 +1280,8 @@ static bool readTouch(int& x, int& y) {
 }
 
 // Heat pump view, opened by touching the heat pump icon: hot-water buttons (OFF / 40 C / 45 C /
-// 50 C / 60 C / Timer) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them.
+// 50 C / 60 C / Timer) down the left, and a history of the heat pump power on a fixed 0-3 kW scale beside them,
+// each bar coloured by what the heat pump was doing (hot water / heating / both).
 // Touching the graph closes the view; so does a button (after publishing it).
 static void AshpGraph(int graph_x) {
    const float KW_MAX = 3.0f;
@@ -1293,14 +1299,18 @@ static void AshpGraph(int graph_x) {
          vline(graph_x + c, 0, GRAPH_HEIGHT, TFT_DARKGREY);
    }
 
-   // One bar per sample, coloured by power: 0-0.75 kW, 0.75-1.5, 1.5-2.25, above
-   static const uint16_t colours[4] = {TFT_GREENYELLOW, TFT_YELLOW, TFT_ORANGE, TFT_RED};
+   // One bar per sample, coloured by what the heat pump was doing (midea/power_mode bits): hot water,
+   // heating, both bits set (SPLIT_* order), and grey when neither bit was set.
+   const uint16_t colour_hw   = tft.color565(55, 138, 221);    // blue
+   const uint16_t colour_heat = TFT_ORANGE;
+   const uint16_t colour_both = tft.color565(127, 119, 221);   // purple
+   const uint16_t colours[SPLIT_COUNT + 1] = {TFT_DARKGREY, colour_hw, colour_heat, colour_both};   // index = ashp_cat_hist
    for (int c = 0; c < GW; c++) {
       const int i = HISTORY_LEN - GW + c;
       if (i < ashp_power_hist.first()) continue;               // not received yet
       const float kw = ashp_power_hist.v[i];
       const int   y  = mapClip(kw, 0, KW_MAX, GRAPH_HEIGHT, 0);
-      vline(graph_x + c, y, GRAPH_HEIGHT - y, colours[constrain((int)(kw / 0.75f), 0, 3)]);
+      vline(graph_x + c, y, GRAPH_HEIGHT - y, colours[constrain((int)ashp_cat_hist[i], 0, SPLIT_COUNT)]);
    }
 
    // Labels last so they stay readable
@@ -1312,6 +1322,12 @@ static void AshpGraph(int graph_x) {
    }
    snprintf(label, sizeof label, "Now %.2f kW", ashpPowerKw());
    tft.drawString(label, graph_x + 60, 3, 2);
+
+   // Key to the bar colours (small text, top right)
+   tft.setTextColor(colour_hw,   TFT_BLACK, false); tft.drawString("HW",   graph_x + 165, 6, 1);
+   tft.setTextColor(colour_heat, TFT_BLACK, false); tft.drawString("Heat", graph_x + 183, 6, 1);
+   tft.setTextColor(colour_both, TFT_BLACK, false); tft.drawString("Both", graph_x + 213, 6, 1);
+   tft.setTextColor(TFT_WHITE,   TFT_BLACK, false);
 }
 
 static void AshpView() {
@@ -1440,6 +1456,8 @@ static void pushAshp(float) {                                    // called after
    ashp_have_data      = true;
    ashp_last_update_ms = millis();
    ashp_power_hist.push(ashpPowerKw());
+   memmove(ashp_cat_hist, ashp_cat_hist + 1, HISTORY_LEN - 1);
+   ashp_cat_hist[HISTORY_LEN - 1] = (uint8_t)(ashpSplitCategory() + 1);
 }
 
 // Once a second: add the heat pump energy used since the last call, and start a new day at local
