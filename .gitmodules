@@ -1,0 +1,3 @@
+[submodule "anker-mqtt-gateway"]
+	path = anker-mqtt-gateway
+	url = https://github.com/netwdev/anker-mqtt-gateway
