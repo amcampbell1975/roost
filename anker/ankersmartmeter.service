@@ -1,0 +1,22 @@
+# Install (the folder /home/campbell/ankersmartmeter holds smartmeter_mqtt.py and a .venv, see README.md):
+# sudo cp ankersmartmeter.service /etc/systemd/system/
+# sudo systemctl daemon-reload
+# sudo systemctl enable --now ankersmartmeter.service
+# sudo systemctl restart ankersmartmeter.service
+# sudo journalctl -u ankersmartmeter.service -f
+
+[Unit]
+Description=Anker SOLIX Smart Meter Gen 2 Modbus to MQTT bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=campbell
+WorkingDirectory=/home/campbell/ankersmartmeter
+ExecStart=/home/campbell/ankersmartmeter/.venv/bin/python -u smartmeter_mqtt.py --meter-ip 192.168.1.132 --mqtt-host 192.168.1.250
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
