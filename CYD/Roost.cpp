@@ -1313,7 +1313,7 @@ static void AshpGraph(int graph_x) {
    // heating, both bits set (SPLIT_* order), and grey when neither bit was set.
    const uint16_t colour_hw   = tft.color565(55, 138, 221);    // blue
    const uint16_t colour_heat = TFT_ORANGE;
-   const uint16_t colour_both = tft.color565(127, 119, 221);   // purple
+   const uint16_t colour_both = tft.color565(70, 200, 110);     // green
    const uint16_t colours[SPLIT_COUNT + 1] = {TFT_DARKGREY, colour_hw, colour_heat, colour_both};   // index = ashp_cat_hist
    for (int c = 0; c < GW; c++) {
       const int i = HISTORY_LEN - GW + c;
