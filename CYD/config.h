@@ -55,6 +55,8 @@
 #define STALE_BATTERY_MS    (300*1000)     // anker/battery/curr/battery_power
 #define STALE_ASHP_MS       (300*1000)     // midea/current
 #define STALE_IMMERSION_MS  (600*1000)     // roost/immersion_power
+#define METER_TEXT_X          88     // house overview: left edge of the Anker meter power / energy text (x in the power sprite)
+#define STALE_METER_MS      (120*1000)     // ankermeter/total_power (Anker Smart Meter Gen 2)
 #define STALE_TANK_MS       (600*1000)     // roost/hot_water_tank_top
 #define STALE_TADO_MS      (3600*1000)     // tado/<device>/current_temperature, per room
 #define STALE_CHECK_MS        (1*1000)     // how often the ages are checked

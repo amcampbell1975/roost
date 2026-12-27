@@ -17,6 +17,10 @@ const double DISPLAY_AFTER_SUNSET  =  90;
 // Tasmota energy monitor: JSON payload with a "PowerMonitor" field (W). Change the device id to match yours.
 #define TASMOTA_POWER_TOPIC "tele/tasmota_FE4918/SENSOR"
 
+// Anker Smart Meter Gen 2 (extra grid sensor): topic prefix used by anker/solarbank4_mqtt.py --meter-prefix.
+// The CYD reads total_power, import_kwh and export_kwh under it.
+#define ANKER_METER_PREFIX  "ankermeter/"
+
 // MQTT Server
 const char* mqtt_server = "192.168.1.250";
 

@@ -103,16 +103,20 @@ struct LatestData {
    float solaredge_power = 0;
    float anker_power = 0;
    float anker_energy = 0;
+   float meter_power = 0;             // Anker Smart Meter Gen 2 (extra grid sensor), W, + = import
+   float meter_import_kwh = 0;        // the meter's own lifetime counters, kWh
+   float meter_export_kwh = 0;
 };
 static LatestData latest_data;
 
 // Data sources that can go quiet. One topic per source is its "heartbeat": when it has not been
 // heard for the source's timeout the widget shows a red "?". SRC_NONE rows do not count.
-enum Source { SRC_NONE = -1, SRC_GRID, SRC_SOLAR, SRC_BATTERY, SRC_ASHP, SRC_IMMERSION, SRC_TANK, SRC_COUNT };
+enum Source { SRC_NONE = -1, SRC_GRID, SRC_SOLAR, SRC_BATTERY, SRC_ASHP, SRC_IMMERSION, SRC_TANK, SRC_METER, SRC_COUNT };
 struct SourceInfo { const char* name; uint32_t timeout_ms; };
 static const SourceInfo SOURCES[SRC_COUNT] = {
    {"grid",      STALE_GRID_MS},      {"solar",  STALE_SOLAR_MS}, {"battery", STALE_BATTERY_MS},
    {"heat pump", STALE_ASHP_MS},      {"immersion", STALE_IMMERSION_MS}, {"hot water tank", STALE_TANK_MS},
+   {"anker meter", STALE_METER_MS},
 };
 static uint32_t source_last_ms[SRC_COUNT];      // millis() of the last message
 static bool     source_seen[SRC_COUNT];         // at least one message since boot
@@ -209,6 +213,13 @@ static uint32_t    solar_last_update_ms = 0;      // when it last arrived
 
 // Grid energy today (net: import positive, export negative): the mains power integrated over time, the
 // same way as above. Replaces the roost/energy topic that roost.py used to publish.
+// Anker Smart Meter Gen 2: a second, independent grid sensor shown next to the mains monitor so the two can be
+// compared. Its energy today is its own lifetime import minus export counters, less their value at local midnight.
+static float       meter_kwh_today     = 0;       // net, import positive
+static float       meter_base_kwh      = 0;       // net counter value at the start of the day
+static int         meter_base_day      = -1;      // local day (year * 1000 + day of year) meter_base_kwh belongs to
+static bool        meter_base_valid    = false;   // a base is held for meter_base_day
+static bool        meter_counters_seen = false;   // both counters have arrived since boot
 static float       grid_kwh_today      = 0;
 static int         grid_kwh_day        = -1;      // local day (year * 1000 + day of year) the total belongs to
 static bool        grid_have_data      = false;   // a mains power message has arrived
@@ -706,6 +717,19 @@ static void drawHouseOverview() {
 
       snprintf(buf, sizeof buf, "%.1f KWh", grid_kwh_today);        // net energy today (negative = exported), under the power
       sprite_power.drawString(buf, 5, 2 + 16, 2);
+
+      // Anker Smart Meter Gen 2 beside it, in cyan, for comparing the two grid sensors. Not drawn until the
+      // meter has been heard from, so an installation without one looks as before.
+      if (source_seen[SRC_METER]) {
+         sprite_power.setTextColor(TFT_CYAN, TFT_BLACK);
+         snprintf(buf, sizeof buf, "%.2f KW", latest_data.meter_power/1000.0f);
+         sprite_power.drawString(buf, METER_TEXT_X, 2, 2);
+         snprintf(buf, sizeof buf, "%.1f KWh", meter_kwh_today);
+         sprite_power.drawString(buf, METER_TEXT_X, 2 + 16, 2);
+         if (source_stale[SRC_METER]) sprite_power.setTextColor(TFT_RED, TFT_BLACK);   // no data: label turns red with a "?"
+         sprite_power.drawString(source_stale[SRC_METER] ? "Anker meter ?" : "Anker meter", METER_TEXT_X, 2 + 32, 1);
+         sprite_power.setTextColor(TFT_WHITE, TFT_BLACK);
+      }
    }
    {
       char buf[24];
@@ -1547,6 +1571,32 @@ static void updateAshpSplitEnergy(uint32_t now) {
    }
 }
 
+// Once a second: work out the Anker meter's net energy today from its lifetime counters. The counter value at the
+// start of the day is kept in flash, so a reboot during the day carries on from the same base.
+static void updateMeterEnergy(uint32_t now) {
+   static uint32_t last_tick = 0;
+   if (now - last_tick < 1000) return;
+   last_tick = now;
+   if (!meter_counters_seen) return;
+
+   struct tm t;
+   if (!getLocalTime(&t, 0)) return;                              // clock not set yet
+   const int   day = (t.tm_year + 1900) * 1000 + t.tm_yday;
+   const float net = latest_data.meter_import_kwh - latest_data.meter_export_kwh;
+   if (!meter_base_valid || day != meter_base_day) {              // first reading of a new day (or no base saved)
+      meter_base_kwh   = net;
+      meter_base_day   = day;
+      meter_base_valid = true;
+      prefs.putFloat("meter_base", meter_base_kwh);
+      prefs.putInt("meter_day", meter_base_day);
+   }
+   const float today = net - meter_base_kwh;
+   if (fabsf(today - meter_kwh_today) > 0.0001f) {
+      meter_kwh_today = today;
+      data_dirty = true;
+   }
+}
+
 // Once a second: add the net grid energy (import minus export) since the last call, and start a new day
 // at local midnight. Counted only while mains power messages keep arriving, so a dropped connection
 // does not keep adding the last value, and only when the power is plausible.
@@ -1659,6 +1709,19 @@ static void onSolarEdge(const uint8_t* data, unsigned int len, float value) {
    solar_last_update_ms = millis();
 }
 
+// Anker meter lifetime counters (kWh). Both are needed before the energy today can be worked out.
+static bool meter_have_import = false, meter_have_export = false;
+static void onMeterImport(const uint8_t* data, unsigned int len, float value) {
+   latest_data.meter_import_kwh = value;
+   meter_have_import   = true;
+   meter_counters_seen = meter_have_import && meter_have_export;
+}
+static void onMeterExport(const uint8_t* data, unsigned int len, float value) {
+   latest_data.meter_export_kwh = value;
+   meter_have_export   = true;
+   meter_counters_seen = meter_have_import && meter_have_export;
+}
+
 // Grid power straight from the Tasmota mains energy monitor (no roost.py needed), e.g.
 // {"Time":"...","PowerMonitor": 2807.96 ,"Vrms": 250.27 ,"ApparentPower": 2778.74 }
 // PowerMonitor is in W, positive when importing and negative when exporting. Only a message that
@@ -1712,6 +1775,9 @@ static const Binding BINDINGS[] = {
    {"midea/t4",                     NULL,                                 1,  NULL,            onOutsideTemp, SRC_NONE},
    {"midea/mode",                   NULL,                                 1,  NULL,            onMideaMode, SRC_NONE},
    {"solaredge",                    NULL,                                 1,  NULL,            onSolarEdge, SRC_SOLAR},
+   {ANKER_METER_PREFIX "total_power", &latest_data.meter_power,            1,  NULL,            NULL, SRC_METER},
+   {ANKER_METER_PREFIX "import_kwh",  NULL,                                1,  NULL,            onMeterImport, SRC_NONE},
+   {ANKER_METER_PREFIX "export_kwh",  NULL,                                1,  NULL,            onMeterExport, SRC_NONE},
    {TASMOTA_POWER_TOPIC,            NULL,                                 1,  NULL,            onTasmotaSensor, SRC_NONE},   // grid power
 };
 static const int BINDING_COUNT = sizeof(BINDINGS) / sizeof(BINDINGS[0]);
@@ -2012,6 +2078,9 @@ void setup() {
    solar_kwh_day   = prefs.getInt("solar_day", -1);
    grid_kwh_today  = prefs.getFloat("grid_kwh", 0);
    grid_kwh_day    = prefs.getInt("grid_day", -1);
+   meter_base_day  = prefs.getInt("meter_day", -1);          // the day's starting counter value, kept over a reboot
+   meter_base_kwh  = prefs.getFloat("meter_base", 0);
+   meter_base_valid = (meter_base_day != -1);
    ashp_split_kwh[SPLIT_HW]   = prefs.getFloat("split_hw_kwh", 0);
    ashp_split_kwh[SPLIT_HEAT] = prefs.getFloat("split_ht_kwh", 0);
    ashp_split_kwh[SPLIT_BOTH] = prefs.getFloat("split_both_kwh", 0);
@@ -2037,6 +2106,7 @@ void loop() {
    chickenFlash(now);
    updateAshpEnergy(now);
    updateGridEnergy(now);
+   updateMeterEnergy(now);
    updateAshpSplitEnergy(now);
    updateSolarEnergy(now);
    updateTadoHistory(now);

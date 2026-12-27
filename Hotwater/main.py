@@ -20,9 +20,20 @@ Kp=0.5
 # BATTERY_STOP_PERCENT (a lower value stops it flip-flopping around the threshold; set both to 99 for no gap).
 BATTERY_SOC_TOPIC    = "anker/battery/curr/battery_soc"
 
-# Grid power comes straight from the Tasmota mains energy monitor (roost.py is no longer needed). The payload is
-# JSON such as {"Time":"...","PowerMonitor": 2807.96, ...}: PowerMonitor is in W, positive = import, negative = export.
+# Grid power has two sources, both in W with positive = import and negative = export (roost.py is no longer needed):
+#  - METER_POWER_TOPIC: the Anker Smart Meter Gen 2 (anker/smartmeter_mqtt.py), the primary source because it
+#    measures closer to reality. The payload is just the number.
+#  - GRID_POWER_TOPIC: the Tasmota mains energy monitor, the backup. The payload is JSON such as
+#    {"Time":"...","PowerMonitor": 2807.96, ...}.
+# The backup is ignored while the meter has sent a reading within METER_TIMEOUT seconds, and the meter takes over
+# again on its first good reading.
+METER_POWER_TOPIC    = "ankermeter/total_power"
 GRID_POWER_TOPIC     = "tele/tasmota_FE4918/SENSOR"
+METER_TIMEOUT        = 120     # seconds without a meter reading before the Tasmota backup is used
+# The controller gain Kp was tuned for one reading every 30 s (the Tasmota rate). The meter sends every 10 s, so the
+# readings are averaged and the controller steps at most once per CONTROL_INTERVAL seconds with either source.
+CONTROL_INTERVAL     = 30
+CONTROL_JITTER       = 2       # a reading this many seconds early still counts, so a 30 s source is not skipped
 BATTERY_FULL_PERCENT = 99
 BATTERY_STOP_PERCENT = 97
 BATTERY_SOC_MAX_AGE  = 600     # seconds. With no battery reading for this long the heater stays off.
@@ -45,6 +56,11 @@ time.sleep(30)
 battery_soc       = None    # last state of charge received (%), None until one arrives
 battery_soc_time  = 0       # time.time() it arrived
 battery_allows    = False   # True while the battery is full enough for the heater to run
+
+grid_meter_last   = 0       # time.time() of the last Anker meter reading
+grid_from_meter   = None    # which source the readings in grid_samples came from (None until the first)
+grid_samples      = []      # readings (W) collected since the last controller step
+last_step_time    = 0       # time.time() of the last controller step
 
 
 def update_battery_allows():
@@ -71,6 +87,7 @@ def on_connect(client, userdata, flags, rc):
 
     # Subscribing in on_connect() means that if we lose the connection and
     # reconnect then subscriptions will be renewed.
+    client.subscribe(METER_POWER_TOPIC)
     client.subscribe(GRID_POWER_TOPIC)
     client.subscribe(BATTERY_SOC_TOPIC)
    
@@ -90,16 +107,51 @@ def on_message(client, userdata, msg):
         update_battery_allows()
         return                       # the heater is adjusted when the next grid power message arrives
 
-    if msg.topic != GRID_POWER_TOPIC:
-        return
-    try:
-        power=float(json.loads(msg.payload.decode("utf-8"))["PowerMonitor"])
-    except (ValueError, KeyError, TypeError):
-        logger.info("Bad grid power message: %s" %(msg.payload))
-        return                       # leave the heater as it is until a good reading arrives
-    
-    delta_power= TARGET - power	  # scr.load_power
+    if msg.topic == METER_POWER_TOPIC:
+        try:
+            power=float(msg.payload.decode("utf-8"))
+        except ValueError:
+            logger.info("Bad meter power message: %s" %(msg.payload))
+            return                   # leave the heater as it is until a good reading arrives
+        grid_reading(client, power, True)
+    elif msg.topic == GRID_POWER_TOPIC:
+        try:
+            power=float(json.loads(msg.payload.decode("utf-8"))["PowerMonitor"])
+        except (ValueError, KeyError, TypeError):
+            logger.info("Bad grid power message: %s" %(msg.payload))
+            return                   # leave the heater as it is until a good reading arrives
+        grid_reading(client, power, False)
 
+
+def grid_reading(client, power, from_meter):
+    """One grid power reading from the Anker meter (primary) or the Tasmota monitor (backup). Readings are collected
+    and the controller steps with their average, at most once per CONTROL_INTERVAL seconds."""
+    global grid_meter_last, grid_from_meter, grid_samples, last_step_time
+    now = time.time()
+    if from_meter:
+        grid_meter_last = now
+    elif (now - grid_meter_last) < METER_TIMEOUT:
+        return                       # the meter is available: the backup is not needed
+
+    if from_meter != grid_from_meter:
+        logger.info("Grid power source: %s" %("Anker meter" if from_meter else "Tasmota (backup)"))
+        grid_from_meter = from_meter
+        grid_samples = []            # never average readings from two different sensors
+
+    grid_samples.append(power)
+    if (now - last_step_time) < (CONTROL_INTERVAL - CONTROL_JITTER):
+        return                       # not time for a controller step yet
+
+    average = sum(grid_samples) / len(grid_samples)
+    logger.info("Controller step: %d readings, average %.1f W" %(len(grid_samples), average))
+    grid_samples = []
+    last_step_time = now
+    control_step(client, average)
+
+
+def control_step(client, power):
+    global scr
+    delta_power= TARGET - power	# scr.load_power
 
     logger.info("The power            = %f" %(power))
     logger.info("The Target power     = %f" %(TARGET))
@@ -126,16 +178,9 @@ def on_message(client, userdata, msg):
     scr.VoltageRegulation(2, new_angle ) #HW
     scr.VoltageRegulation(1, 180-new_angle ) #spare
 
-#    if scr.load_power<1:
-#        logger.info("Channel Disable")
-#        scr.ChannelDisable(2) # HW
-#        scr.ChannelDisable(1) # Spare
-#    else:
-    if True:
-        logger.info("Channel Enable")
-        scr.ChannelEnable(2) # HW
-        scr.ChannelEnable(1) # spare
-
+    logger.info("Channel Enable")
+    scr.ChannelEnable(2) # HW
+    scr.ChannelEnable(1) # spare
 
     logger.info("Set Voltage Reg")
 
