@@ -7,6 +7,7 @@ import paho.mqtt.client as mqtt #sudo apt install python3-paho-mqtt
 import os
 import sys
 import logging
+import json
 import threading
 from logging.handlers import RotatingFileHandler
 
@@ -54,6 +55,16 @@ HW_SCHEDULE = [               # (hour, minute, degrees C 20..60; 20 = off), in a
 ]
 HW_OFF_TEMP = 20
 
+# State kept over a restart or power cycle, in a small JSON file next to this script:
+#   {"mode": "timer" or "manual", "manual_temperature": 20..60 (20 = off)}
+# It is written whenever the mode changes or a temperature / off button is used. At start-up the file wins over the
+# retained midea/mode message (which is then re-published to match, so displays follow). If there is no file yet,
+# the retained message is used as before, or TIMER if there is none.
+# In manual mode the saved temperature is written to the heat pump again at start-up when RESTORE_MANUAL_ON_START
+# is True; set it to False to leave the heat pump as it is.
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "midea_state.json")
+RESTORE_MANUAL_ON_START = True
+
 # The MQTT callback runs in another thread; only one thread may use the modbus port at a time.
 modbus_lock = threading.Lock()
 
@@ -61,6 +72,50 @@ timer_lock         = threading.Lock()   # protects timer_mode and hw_scheduled_s
 timer_mode         = None               # None until known, then True (timer) or False (manual)
 hw_scheduled_state = None               # temperature last applied by the schedule; None until applied once
 mode_received      = threading.Event()  # set when midea/mode has been received (retained message)
+state_lock         = threading.Lock()   # protects STATE_FILE writes and saved_manual_temperature
+saved_manual_temperature = None         # last manual setting: 20..60, or 0 = off, None until one is used
+state_from_file    = False              # True when the mode came from STATE_FILE
+startup_done       = False              # False until start-up has finished; the retained mode is ignored before then if the file was read
+
+
+def save_state():
+    """Write the mode and the last manual temperature to STATE_FILE (atomically, so a power cut cannot corrupt it)."""
+    with state_lock:
+        state = {"mode": "timer" if timer_mode else "manual", "manual_temperature": saved_manual_temperature}
+        try:
+            tmp = STATE_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, STATE_FILE)
+        except OSError as e:
+            logger.error("Could not save %s: %s" %(STATE_FILE, e))
+
+
+def load_state():
+    """Read STATE_FILE. Sets timer_mode and saved_manual_temperature, and returns True if a valid file was read."""
+    global timer_mode, saved_manual_temperature
+    try:
+        with open(STATE_FILE) as f:
+            state = json.load(f)
+        mode = state["mode"]
+        if mode not in ("timer", "manual"):
+            raise ValueError("bad mode %r" %(mode,))
+        temp = state.get("manual_temperature")
+        if temp is not None:
+            temp = int(temp)
+            temp = 0 if temp < 20 else min(60, temp)
+    except FileNotFoundError:
+        logger.info("No saved state (%s)" %(STATE_FILE,))
+        return False
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.error("Ignoring unreadable %s: %s" %(STATE_FILE, e))
+        return False
+    timer_mode = (mode == "timer")
+    saved_manual_temperature = temp
+    logger.info("Restored state: mode %s, manual temperature %s" %(mode, temp))
+    return True
 
 def hw_schedule_wanted(t):
     """Scheduled temperature (20 = off) at time t (a time.struct_time)."""
@@ -98,6 +153,7 @@ def set_timer_mode(enabled):
         timer_mode = enabled
     if changed:
         logger.info("Mode: %s" %("timer" if enabled else "manual"))
+        save_state()
     return changed
 
 
@@ -119,6 +175,9 @@ def on_message(client, obj, msg):
 def on_message(client, userdata, msg):
     logger.info(msg.topic+" "+str(msg.payload))
     if msg.topic=="midea/mode":
+       if state_from_file and not startup_done:        # the saved state wins at start-up; it is re-published afterwards
+           mode_received.set()
+           return
        wanted_timer = msg.payload.decode(errors="ignore").strip().lower() == "timer"
        was_timer = timer_mode
        set_timer_mode(wanted_timer)
@@ -132,14 +191,7 @@ def on_message(client, userdata, msg):
        p=p[2:-1] # skip the first 2 and last chars b'1.234'
        temperature=float(p)
        temperature=int(temperature)
-       if temperature<20 :
-            temperature=20
-            Modbus_HW(enable=False, temperature=temperature)
-       else:
-           if temperature>60:
-                temperature=60
-           Modbus_HW(enable=True, temperature=temperature)
-       logger.info("Setting temperature     = %d" %(temperature))
+       set_manual_temperature(temperature)
 
 
 def Modbus_HW(enable=True, temperature=45):# min=20 Max=60
@@ -155,6 +207,21 @@ def Modbus_HW(enable=True, temperature=45):# min=20 Max=60
     with modbus_lock:
         instrument.write_register(0, POWER, 0)  # Registernumber, number of decimals
         instrument.write_register(4, temperature, 0)  # Registernumber, number of decimals
+
+
+def set_manual_temperature(temperature):
+    """Write a manual hot water setting to the heat pump (below 20 = off) and remember it over a restart."""
+    global saved_manual_temperature
+    if temperature<20 :
+        temperature=0                      # 0 = off (remembered as 0 so a restart switches it off again)
+        Modbus_HW(enable=False, temperature=HW_OFF_TEMP)
+    else:
+        if temperature>60:
+            temperature=60
+        Modbus_HW(enable=True, temperature=temperature)
+    logger.info("Setting temperature     = %d" %(temperature))
+    saved_manual_temperature = temperature
+    save_state()
 
 
 # Extra live power/COP registers (value = register / 100). Not every unit implements all of them, so each is read
@@ -279,6 +346,8 @@ logger.info("Waiting 30 seconds before starting")
 time.sleep(30)
 
 
+state_from_file = load_state()      # the saved mode and manual temperature, if there is a state file
+
 client = mqtt.Client()
 client.on_connect = on_connect
 client.on_message = on_message
@@ -289,10 +358,22 @@ logger.info("Connected")
 
 client.loop_start()
 
-# The retained midea/mode message arrives straight after subscribing; with none, start in timer mode.
-if not mode_received.wait(5):
-    if set_timer_mode(True):
-        client.publish("midea/mode", "timer", retain=True)
+if state_from_file:
+    # The saved state wins. Let the retained midea/mode message pass (it is ignored), then re-publish the saved mode
+    # so displays follow, and in manual mode put the saved setting back on the heat pump. In timer mode the main
+    # loop applies the schedule at once.
+    mode_received.wait(5)
+    startup_done = True
+    client.publish("midea/mode", "timer" if timer_mode else "manual", retain=True)
+    if not timer_mode and RESTORE_MANUAL_ON_START and saved_manual_temperature is not None:
+        set_manual_temperature(saved_manual_temperature)
+else:
+    # No state file: the retained midea/mode message arrives straight after subscribing; with none, start in timer mode.
+    if not mode_received.wait(5):
+        if set_timer_mode(True):
+            client.publish("midea/mode", "timer", retain=True)
+    startup_done = True
+    save_state()
 
 while True:
    t= time.localtime()
@@ -510,7 +591,3 @@ value = instrument.read_register(4, 0)  # Registernumber, number of decimals
 print("4  =  " , (value))
 
 """
-
-
-
-
