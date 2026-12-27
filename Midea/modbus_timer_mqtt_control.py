@@ -46,10 +46,11 @@ logger.setLevel(1)
 #              "manual" to midea/mode so displays can follow.
 # After a restart the script resumes the mode held in the retained message, or TIMER if there is none.
 HW_SCHEDULE = [               # (hour, minute, degrees C 20..60; 20 = off), in any order
+#   (H ,  M,  T)
     ( 2, 30, 60),             # cheap-rate electricity: heat to 60 C
     ( 5,  0, 20),             # off
-    (17,  0, 45),             # evening: keep the top of the tank at 45 C for showers
-    (20, 30, 20),             # off until 02:30
+    (16,  0, 45),             # evening: keep the top of the tank at 45 C for showers
+    (20, 00, 20),             # off until 02:30
 ]
 HW_OFF_TEMP = 20
 
