@@ -529,6 +529,85 @@ static void OutsideDraw() {
    sprite_outside.pushSprite(OUTSIDE_X, OUTSIDE_Y, TFT_TRANSPARENT);
 }
 
+// ---- Time until the top of the tank reaches (heat pump target - TANK_ETA_MARGIN_C) ----
+// The top probe is sampled every TANK_ETA_SAMPLE_MS into a window of TANK_ETA_WINDOW_SAMPLES. A least-squares line
+// through the window gives the heating rate (C per minute), and minutes = (goal - top) / rate. Nothing is drawn once
+// the goal is reached, when hot water is not enabled on the heat pump, or while the tank data is stale. "--" is drawn
+// while hot water is wanted but the top is not rising yet (the heat enters low in the tank, so the top probe lags the
+// start of a heating run by about half an hour, and it also stays flat or falls while hot water is being drawn off).
+static float tank_eta_hist[TANK_ETA_WINDOW_SAMPLES];
+static int   tank_eta_count = 0;                      // valid samples, newest last
+
+enum TankEtaKind { ETA_NONE, ETA_WAIT, ETA_MINUTES, ETA_LONG };
+struct TankEta { TankEtaKind kind; int minutes; };
+
+static TankEta tankEta() {
+   TankEta eta = {ETA_NONE, 0};
+   const bool  hw_on = (((int)latest_data.midea_power_mode) & 4) != 0;   // bit 2 of power_mode = hot water enabled
+   const float goal  = latest_data.midea_target_temperature - TANK_ETA_MARGIN_C;
+   const float top   = latest_data.hot_water_tank_top;
+   if (!hw_on || !source_seen[SRC_TANK] || source_stale[SRC_TANK] || top <= 0.0f) return eta;
+   if (top >= goal) return eta;                       // target reached: nothing is shown
+
+   eta.kind = ETA_WAIT;
+   const int n = tank_eta_count;
+   if (n < TANK_ETA_MIN_SAMPLES) return eta;
+
+   const float dt = TANK_ETA_SAMPLE_MS / 60000.0f;    // minutes between samples
+   float sx = 0, sy = 0, sxy = 0, sxx = 0;
+   for (int i = 0; i < n; i++) {
+      const float x = i * dt, y = tank_eta_hist[i];
+      sx += x; sy += y; sxy += x * y; sxx += x * x;
+   }
+   const float denom = n * sxx - sx * sx;
+   if (denom <= 0.0f) return eta;
+   const float slope = (n * sxy - sx * sy) / denom;   // C per minute
+   if (slope * (n - 1) * dt < TANK_ETA_MIN_RISE_C) return eta;   // flat or falling: keep "--"
+
+   const float minutes = (goal - top) / slope;
+   if (minutes > TANK_ETA_MAX_MIN) { eta.kind = ETA_LONG; return eta; }
+   eta.kind = ETA_MINUTES;
+   eta.minutes = (int)lroundf(minutes);
+   if (eta.minutes < 1) eta.minutes = 1;
+   return eta;
+}
+
+// Take one top-probe sample every TANK_ETA_SAMPLE_MS; redraw when the estimate changes.
+static void updateTankEta(uint32_t now) {
+   static uint32_t last_ms = 0;
+   static bool     started = false;
+   static TankEta  shown   = {ETA_NONE, 0};
+   if (started && (now - last_ms) < TANK_ETA_SAMPLE_MS) return;
+   started = true;
+   last_ms = now;
+
+   if (!source_seen[SRC_TANK] || source_stale[SRC_TANK] || latest_data.hot_water_tank_top <= 0.0f) {
+      tank_eta_count = 0;                             // no trustworthy data: start the window again
+   } else {
+      if (tank_eta_count == TANK_ETA_WINDOW_SAMPLES) {
+         memmove(&tank_eta_hist[0], &tank_eta_hist[1], (TANK_ETA_WINDOW_SAMPLES - 1) * sizeof(float));
+         tank_eta_count--;
+      }
+      tank_eta_hist[tank_eta_count++] = latest_data.hot_water_tank_top;
+   }
+
+   const TankEta eta = tankEta();
+   if (eta.kind != shown.kind || eta.minutes != shown.minutes) {
+      shown = eta;
+      data_dirty = true;
+   }
+}
+
+// Centred text with a one pixel black shadow, so it reads on any layer colour.
+static void drawTankEtaText(const char* text, int y, int font) {
+   sprite_tank.setTextDatum(TC_DATUM);
+   sprite_tank.setTextColor(TFT_BLACK);
+   sprite_tank.drawString(text, TANK_W / 2 + 1, y + 1, font);
+   sprite_tank.setTextColor(TFT_WHITE);
+   sprite_tank.drawString(text, TANK_W / 2, y, font);
+   sprite_tank.setTextDatum(TL_DATUM);
+}
+
 static void HotWater() {
    const float values[4] = {
       latest_data.hot_water_tank_top,
@@ -561,6 +640,22 @@ static void HotWater() {
       }
    }
    
+   // Minutes until the top reaches the target (minus a margin), over the two middle layers, which carry no text.
+   const TankEta eta = tankEta();
+   if (eta.kind != ETA_NONE) {
+      const int y = TANK_LABEL_H + 2 * TANK_LAYER_H - 22;       // the block is centred on the boundary of the middle layers
+      if (eta.kind == ETA_MINUTES) {
+         snprintf(buf, sizeof buf, "~%d", eta.minutes);
+         drawTankEtaText(buf, y, 4);
+         drawTankEtaText("min", y + 26, 2);
+      } else if (eta.kind == ETA_LONG) {
+         drawTankEtaText(">2h", y + 6, 4);
+      } else {
+         drawTankEtaText("--", y + 6, 4);
+      }
+      sprite_tank.setTextColor(TFT_WHITE, TFT_BLACK);           // the sprite's default, which later drawing relies on
+   }
+
    // moved to immersion drawing function
    // sprite_tank.setTextColor(TFT_WHITE, TFT_BLACK);
    // snprintf(buf, sizeof buf, "%.2f KW", latest_data.immersion_power / 1000.0f);
@@ -2072,6 +2167,7 @@ void loop() {
    updateSolarEnergy(now);
    updateTadoHistory(now);
    updateOutsideHistory(now);
+   updateTankEta(now);
    updateStaleness(now);
    maintainConnections(now);
    client.loop();

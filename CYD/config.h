@@ -30,6 +30,14 @@
 #define TANK_LABEL_H 30                    // space above the four temperature layers for the ASHP hot water target
 #define TANK_LAYER_H 41                    // height of each of the four layers
 #define TANK_H    (TANK_LABEL_H + 4 * TANK_LAYER_H)   // the layers therefore start 30 px lower than before (y = 34)
+// Hot water "time to go": minutes until the top of the tank reaches (heat pump target - TANK_ETA_MARGIN_C), drawn in the
+// middle of the tank. The top probe is sampled into a short window; a straight line through it gives the heating rate.
+#define TANK_ETA_MARGIN_C        3.0f           // the heat pump stops about this far below its target
+#define TANK_ETA_SAMPLE_MS       (30*1000)      // one top-probe sample every 30 s ...
+#define TANK_ETA_WINDOW_SAMPLES  24             // ... 24 of them = the last 12 minutes
+#define TANK_ETA_MIN_SAMPLES     12             // no estimate until 6 minutes of samples have been collected
+#define TANK_ETA_MIN_RISE_C      0.5f           // the top must have risen this much over the window, else "--" (not heating yet)
+#define TANK_ETA_MAX_MIN         120            // longer than this is drawn as ">2h"
 #define ASHP_X    178
 #define ASHP_Y    5       // sits 15 px higher than before to make room for the energy line (ends where the battery starts)
 #define ASHP_W    70
