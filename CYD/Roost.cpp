@@ -1318,36 +1318,40 @@ static void drawHM(const char* label, double minutes, int y) {
    tft.drawNumber((long)minutes % 60,   190, y);
 }
 
+// Info / debug screen, opened by touching the top strip: one column of lines, INFO_LINE_H pixels apart
+// (the 8 pixel high default font, so 6 pixels of space between lines).
+#define INFO_TOP_Y   6
+#define INFO_LINE_H  14
+
 static void InfoScreen() {
    tft.setTextColor(TFT_WHITE, TFT_BLACK);
    updateSolarTimes();
    chicken_bed_time = isChickenBedTime(solar);
-   if (chicken_bed_time)
-      tft.drawString("CHICKENS BEDTIME ", 50, 100);
-   else
-      tft.drawString("CHICKENS UPTIME", 20, 30);
+   int y = INFO_TOP_Y;
 
-   tft.drawString("IP ", 20, 40);
-   tft.drawString(WiFi.localIP().toString(), 70, 40);
+   tft.drawString(chicken_bed_time ? "CHICKENS BEDTIME" : "CHICKENS UPTIME", 20, y);   y += INFO_LINE_H;
 
-   tft.drawString("Local Time ", 20, 50);
-   tft.drawNumber(solar.hour,   170, 50);
-   tft.drawNumber(solar.minute, 190, 50);
+   tft.drawString("IP ", 20, y);
+   tft.drawString(WiFi.localIP().toString(), 70, y);                                 y += INFO_LINE_H;
+
+   tft.drawString("Local Time ", 20, y);
+   tft.drawNumber(solar.hour,   170, y);
+   tft.drawNumber(solar.minute, 190, y);                                             y += INFO_LINE_H;
    {
       time_t now;
       time(&now);
       struct tm gmtimeinfo;
       gmtime_r(&now, &gmtimeinfo);
-      tft.drawString("UTC Time ", 20, 70);
-      tft.drawNumber(gmtimeinfo.tm_hour, 170, 70);
-      tft.drawNumber(gmtimeinfo.tm_min,  190, 70);
+      tft.drawString("UTC Time ", 20, y);
+      tft.drawNumber(gmtimeinfo.tm_hour, 170, y);
+      tft.drawNumber(gmtimeinfo.tm_min,  190, y);                                    y += INFO_LINE_H;
    }
-   drawHM("Sunrise ", solar.sunrise, 90);
-   drawHM("Sunset ",  solar.sunset,  110);
-   tft.drawString("Chicken After ",          20, 130); tft.drawNumber(CHICKEN_AFTER_SUNSET,  170, 130);
-   tft.drawString("Chicken Duration ",       20, 150); tft.drawNumber(CHICKEN_FLASH_TIME,    170, 150);
-   tft.drawString("Display after sunrise",   20, 170); tft.drawNumber(DISPLAY_AFTER_SUNRISE, 170, 170);
-   tft.drawString("Display After sunset",    20, 190); tft.drawNumber(DISPLAY_AFTER_SUNSET,  170, 190);
+   drawHM("Sunrise ", solar.sunrise, y);                                             y += INFO_LINE_H;
+   drawHM("Sunset ",  solar.sunset,  y);                                             y += INFO_LINE_H;
+   tft.drawString("Chicken After ",          20, y); tft.drawNumber(CHICKEN_AFTER_SUNSET,  170, y);   y += INFO_LINE_H;
+   tft.drawString("Chicken Duration ",       20, y); tft.drawNumber(CHICKEN_FLASH_TIME,    170, y);   y += INFO_LINE_H;
+   tft.drawString("Display after sunrise",   20, y); tft.drawNumber(DISPLAY_AFTER_SUNRISE, 170, y);   y += INFO_LINE_H;
+   tft.drawString("Display After sunset",    20, y); tft.drawNumber(DISPLAY_AFTER_SUNSET,  170, y);   y += INFO_LINE_H;
 
    // Heat pump diagnostics: Target temp, Current, Voltage, Power mode, Fan speed
    const char* const names[5] = {"T", "C", "V", "P", "F"};
@@ -1356,20 +1360,22 @@ static void InfoScreen() {
       (int)latest_data.midea_voltage, (int)latest_data.midea_power_mode, (int)latest_data.midea_fan_speed
    };
    for (int k = 0; k < 5; k++) {
-      tft.drawString(names[k], 40 * (k + 1) - 10, 210);
-      tft.drawNumber(values[k], 40 * (k + 1), 210);
+      tft.drawString(names[k], 40 * (k + 1) - 10, y);
+      tft.drawNumber(values[k], 40 * (k + 1), y);
    }
-   tft.drawString(String(OTA_HOSTNAME) + "  " + FW_BUILD, 20, 228);
+   y += INFO_LINE_H;
 
-   // Heat pump power now and energy today by activity, in the free column on the right.
-   // "*" marks the category the heat pump is in at the moment. Fixed width so old text is overwritten.
+   // Heat pump power now and energy today by activity. "*" marks the category the heat pump is in at the moment.
    const char* const split_names[SPLIT_COUNT] = {"HW  ", "Heat", "Both"};
    for (int k = 0; k < SPLIT_COUNT; k++) {
       char buf[24];
       snprintf(buf, sizeof buf, "%s%c%4.2fkW %4.1fkWh", split_names[k], (ashp_split_active == k) ? '*' : ' ',
                (ashp_split_active == k) ? ashp_split_kw : 0.0f, ashp_split_kwh[k]);
-      tft.drawString(buf, 212, 90 + 20 * k);
+      tft.drawString(buf, 20, y);
+      y += INFO_LINE_H;
    }
+
+   tft.drawString(String(OTA_HOSTNAME) + "  " + FW_BUILD, 20, y);
 }
 
 /////////////////////////////////////
